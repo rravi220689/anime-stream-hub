@@ -16,6 +16,7 @@ class AnimeStreamApp {
     this.searchTimeout = null;
     this.loadTimeout = null;
     this.hls = null;
+    this.streamRequestId = 0;
     this.isCinemaMode = false;
 
     // Pagination State
@@ -607,8 +608,12 @@ class AnimeStreamApp {
       this.showToast('Select an item to stream first', 'alert-circle');
       return;
     }
-    const currentServer = this.currentItem.episodesList?.[this.currentEpisode - 1]?.servers?.[this.currentServerIndex];
-    const streamUrl = currentServer?.url || this.embedIframe.src || this.currentItem.videoUrl;
+    const servers = this.currentItem.episodesList?.[this.currentEpisode - 1]?.servers || [];
+    const currentServer = servers[this.currentServerIndex];
+    const fallbackServer = currentServer?.type === 'resolved-hls'
+      ? servers.find(server => server.type === 'embed')
+      : null;
+    const streamUrl = fallbackServer?.url || currentServer?.url || this.embedIframe.src || this.currentItem.videoUrl;
     if (streamUrl) {
       window.open(streamUrl, '_blank', 'noopener,noreferrer');
       this.showToast('Opened stream in external player', 'external-link');
@@ -619,6 +624,9 @@ class AnimeStreamApp {
   loadStreamForCurrentEpisode() {
     if (!this.currentItem || !this.currentItem.episodesList) return;
 
+    const requestId = ++this.streamRequestId;
+    if (this.loadTimeout) clearTimeout(this.loadTimeout);
+    this.embedIframe.onload = null;
     const epData = this.currentItem.episodesList[this.currentEpisode - 1];
     if (!epData || !epData.servers || epData.servers.length === 0) {
       this.showToast('Episode streaming servers not found', 'alert-circle');
@@ -644,8 +652,14 @@ class AnimeStreamApp {
       this.serverList.appendChild(btn);
     });
 
-    // Native vs Iframe switch
-    if (selectedServer.type === 'hls' || selectedServer.type === 'direct') {
+    if (this.hls) {
+      this.hls.destroy();
+      this.hls = null;
+    }
+
+    if (selectedServer.type === 'resolved-hls') {
+      this.loadResolvedAnimeStream(selectedServer.url, requestId);
+    } else if (selectedServer.type === 'hls' || selectedServer.type === 'direct') {
       this.embedIframe.classList.add('hidden');
       this.embedIframe.src = '';
       this.nativeVideo.classList.remove('hidden');
@@ -698,10 +712,75 @@ class AnimeStreamApp {
       pill.classList.toggle('active', epNum === this.currentEpisode);
       if (epNum === this.currentEpisode) pill.classList.add('watched');
     });
-
-    // Update subtitle
     this.playerSubtitle.textContent = `Streaming Episode ${this.currentEpisode} of ${this.currentItem.totalEpisodes}`;
     this.miniSub.textContent = `Episode ${this.currentEpisode}`;
+  }
+
+  async loadResolvedAnimeStream(url, requestId) {
+    this.embedIframe.classList.add('hidden');
+    this.embedIframe.src = '';
+    this.nativeVideo.classList.remove('hidden');
+    this.nativeVideo.pause();
+    this.nativeVideo.removeAttribute('src');
+    this.nativeVideo.querySelectorAll('track').forEach(track => track.remove());
+    this.nativeVideo.load();
+    this.showPlayerLoading(true);
+
+    try {
+      const response = await fetch(url);
+      const result = await response.json();
+      if (!response.ok || !result.success || !result.streamUrl) {
+        throw new Error(result.message || 'Stream resolution failed');
+      }
+      if (requestId !== this.streamRequestId) return;
+      this.playHlsStream(result.streamUrl, result.subtitleUrl, requestId);
+    } catch (error) {
+      if (requestId !== this.streamRequestId) return;
+      console.error('Anime stream resolution failed:', error);
+      this.showPlayerLoading(false);
+      this.showToast('Could not resolve this stream. Try another server.', 'alert-triangle');
+    }
+  }
+
+  playHlsStream(streamUrl, subtitleUrl, requestId) {
+    if (subtitleUrl) {
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = 'English';
+      track.srclang = 'en';
+      track.src = subtitleUrl;
+      track.default = true;
+      this.nativeVideo.appendChild(track);
+    }
+
+    const onReady = () => {
+      if (requestId !== this.streamRequestId) return;
+      this.showPlayerLoading(false);
+      this.nativeVideo.play().catch(() => {});
+    };
+    const onError = error => {
+      if (requestId !== this.streamRequestId) return;
+      console.error('Anime HLS playback failed:', error);
+      this.showPlayerLoading(false);
+      this.showToast('This stream could not be played. Try another server.', 'alert-triangle');
+    };
+
+    if (window.Hls && window.Hls.isSupported()) {
+      this.hls = new window.Hls({ enableWorker: true });
+      this.hls.on(window.Hls.Events.MANIFEST_PARSED, onReady);
+      this.hls.on(window.Hls.Events.ERROR, (event, data) => {
+        if (data.fatal) onError(data);
+      });
+      this.hls.loadSource(streamUrl);
+      this.hls.attachMedia(this.nativeVideo);
+    } else if (this.nativeVideo.canPlayType('application/vnd.apple.mpegurl')) {
+      this.nativeVideo.src = streamUrl;
+      this.nativeVideo.onloadedmetadata = onReady;
+      this.nativeVideo.onerror = () => onError(this.nativeVideo.error);
+    } else {
+      onError(new Error('HLS playback is not supported by this browser'));
+    }
+
   }
 
   // Render Episode Grid for Anime

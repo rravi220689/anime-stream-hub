@@ -505,8 +505,12 @@ app.get('/api/anime/details/:id', async (req, res) => {
       // Find matching streaming episode if available
       const streamEp = anime.streamingEpisodes?.[i - 1];
 
-      // Verified working high-speed anime embed servers (tested with zero iframe blocks)
       const servers = [
+        {
+          name: 'In-Site HLS Player',
+          type: 'resolved-hls',
+          url: `/api/anime/stream?id=${anime.id}&episode=${i}`
+        },
         {
           name: 'Server 1 (AnimeEmbed HD Sub)',
           type: 'embed',
