@@ -476,6 +476,7 @@ class AnimeStreamApp {
 
   // 2. Play Direct MP4 / M3U8 Stream
   playDirectVideo(item) {
+    const requestId = ++this.streamRequestId;
     this.currentItem = {
       type: 'direct',
       id: item.id || 'custom-stream',
@@ -483,7 +484,7 @@ class AnimeStreamApp {
       poster: item.coverImage?.large || item.thumbnail || '',
       videoUrl: item.videoUrl,
       downloadUrl: item.downloadUrl || item.videoUrl,
-      streamType: item.streamType || (item.videoUrl.endsWith('.m3u8') ? 'hls' : 'direct')
+      streamType: item.streamType || (/\.m3u8(?:$|[?#])/i.test(item.videoUrl || '') ? 'hls' : 'direct')
     };
 
     this.currentEpisode = 1;
@@ -503,30 +504,10 @@ class AnimeStreamApp {
 
     this.showPlayerLoading(true);
 
-    if (this.currentItem.streamType === 'hls' && Hls.isSupported()) {
-      if (this.hls) this.hls.destroy();
-      this.hls = new Hls({ enableWorker: true });
-      this.hls.loadSource(this.currentItem.videoUrl);
-      this.hls.attachMedia(this.nativeVideo);
-      this.hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        this.showPlayerLoading(false);
-        this.nativeVideo.play().catch(() => {});
-      });
-      this.hls.on(Hls.Events.ERROR, (event, data) => {
-        if (data.fatal) {
-          console.warn('HLS fatal error:', data);
-          this.showPlayerLoading(false);
-        }
-      });
+    if (this.currentItem.streamType === 'hls') {
+      this.playHlsStream(this.currentItem.videoUrl, null, requestId);
     } else {
-      this.nativeVideo.src = this.currentItem.videoUrl;
-      this.nativeVideo.onloadeddata = () => {
-        this.showPlayerLoading(false);
-        this.nativeVideo.play().catch(() => {});
-      };
-      this.nativeVideo.onerror = () => {
-        this.showPlayerLoading(false);
-      };
+      this.playNativeVideo(this.currentItem.videoUrl, requestId);
     }
   }
 
@@ -665,21 +646,10 @@ class AnimeStreamApp {
       this.nativeVideo.classList.remove('hidden');
       this.showPlayerLoading(true);
 
-      if (selectedServer.type === 'hls' && Hls.isSupported()) {
-        if (this.hls) this.hls.destroy();
-        this.hls = new Hls({ enableWorker: true });
-        this.hls.loadSource(selectedServer.url);
-        this.hls.attachMedia(this.nativeVideo);
-        this.hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          this.showPlayerLoading(false);
-          this.nativeVideo.play().catch(() => {});
-        });
+      if (selectedServer.type === 'hls') {
+        this.playHlsStream(selectedServer.url, null, requestId);
       } else {
-        this.nativeVideo.src = selectedServer.url;
-        this.nativeVideo.onloadeddata = () => {
-          this.showPlayerLoading(false);
-          this.nativeVideo.play().catch(() => {});
-        };
+        this.playNativeVideo(selectedServer.url, requestId);
       }
     } else {
       if (this.hls) {
@@ -743,6 +713,18 @@ class AnimeStreamApp {
   }
 
   playHlsStream(streamUrl, subtitleUrl, requestId) {
+    if (this.hls) {
+      this.hls.destroy();
+      this.hls = null;
+    }
+    this.nativeVideo.pause();
+    this.nativeVideo.onloadeddata = null;
+    this.nativeVideo.onloadedmetadata = null;
+    this.nativeVideo.onerror = null;
+    this.nativeVideo.removeAttribute('src');
+    this.nativeVideo.querySelectorAll('track').forEach(track => track.remove());
+    this.nativeVideo.load();
+
     if (subtitleUrl) {
       const track = document.createElement('track');
       track.kind = 'subtitles';
@@ -765,14 +747,19 @@ class AnimeStreamApp {
       this.showToast('This stream could not be played. Try another server.', 'alert-triangle');
     };
 
-    if (window.Hls && window.Hls.isSupported()) {
-      this.hls = new window.Hls({ enableWorker: true });
-      this.hls.on(window.Hls.Events.MANIFEST_PARSED, onReady);
-      this.hls.on(window.Hls.Events.ERROR, (event, data) => {
-        if (data.fatal) onError(data);
+    if (window.Hls?.isSupported()) {
+      const hls = new window.Hls({ enableWorker: true });
+      this.hls = hls;
+      hls.on(window.Hls.Events.MANIFEST_PARSED, onReady);
+      hls.on(window.Hls.Events.ERROR, (event, data) => {
+        if (data.fatal) {
+          hls.destroy();
+          if (this.hls === hls) this.hls = null;
+          onError(data);
+        }
       });
-      this.hls.loadSource(streamUrl);
-      this.hls.attachMedia(this.nativeVideo);
+      hls.loadSource(streamUrl);
+      hls.attachMedia(this.nativeVideo);
     } else if (this.nativeVideo.canPlayType('application/vnd.apple.mpegurl')) {
       this.nativeVideo.src = streamUrl;
       this.nativeVideo.onloadedmetadata = onReady;
@@ -781,6 +768,32 @@ class AnimeStreamApp {
       onError(new Error('HLS playback is not supported by this browser'));
     }
 
+  }
+
+  playNativeVideo(videoUrl, requestId) {
+    if (this.hls) {
+      this.hls.destroy();
+      this.hls = null;
+    }
+    this.nativeVideo.pause();
+    this.nativeVideo.onloadeddata = null;
+    this.nativeVideo.onloadedmetadata = null;
+    this.nativeVideo.onerror = null;
+    this.nativeVideo.removeAttribute('src');
+    this.nativeVideo.querySelectorAll('track').forEach(track => track.remove());
+    this.nativeVideo.load();
+    this.nativeVideo.src = videoUrl;
+    this.nativeVideo.onloadeddata = () => {
+      if (requestId !== this.streamRequestId) return;
+      this.showPlayerLoading(false);
+      this.nativeVideo.play().catch(() => {});
+    };
+    this.nativeVideo.onerror = () => {
+      if (requestId !== this.streamRequestId) return;
+      console.error('Video playback failed:', this.nativeVideo.error);
+      this.showPlayerLoading(false);
+      this.showToast('This video could not be played. Try another server or link.', 'alert-triangle');
+    };
   }
 
   // Render Episode Grid for Anime
