@@ -653,8 +653,14 @@ class AnimeStreamApp {
       this.hls = null;
     }
 
-    if (selectedServer.type === 'resolved-hls') {
-      this.loadResolvedAnimeStream(selectedServer.url, requestId);
+    if (selectedServer.type === 'resolved-hls' ||
+        (this.currentItem.type === 'anime' && selectedServer.type === 'embed')) {
+      // Anime provider pages commonly block iframe embedding. Resolve legacy
+      // embed-server entries through the same in-site native player instead.
+      const streamUrl = selectedServer.type === 'resolved-hls'
+        ? selectedServer.url
+        : `/api/anime/stream?id=${encodeURIComponent(this.currentItem.id)}&episode=${this.currentEpisode}`;
+      this.loadResolvedAnimeStream(streamUrl, requestId);
     } else if (selectedServer.type === 'hls' || selectedServer.type === 'direct') {
       this.embedIframe.classList.add('hidden');
       this.embedIframe.src = '';
@@ -737,12 +743,12 @@ class AnimeStreamApp {
     const servers = this.currentItem?.episodesList?.[this.currentEpisode - 1]?.servers || [];
     const fallbackIndex = servers.findIndex((server, index) =>
       index !== this.currentServerIndex &&
-      server.type === 'embed' &&
+      ['resolved-hls', 'hls', 'direct'].includes(server.type) &&
       !this.failedPlaybackServers.has(`${this.currentEpisode}:${index}`)
     );
 
     if (fallbackIndex >= 0) {
-      this.showToast('Native stream failed; trying the embed player…', 'refresh-cw');
+      this.showToast('Stream failed; trying another in-site source…', 'refresh-cw');
       this.currentServerIndex = fallbackIndex;
       this.loadStreamForCurrentEpisode();
       return;

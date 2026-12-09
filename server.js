@@ -517,32 +517,8 @@ app.get('/api/anime/details/:id', async (req, res) => {
           name: 'In-Site HLS Player',
           type: 'resolved-hls',
           url: `/api/anime/stream?id=${anime.id}&episode=${i}`
-        },
-        {
-          name: 'Server 1 (AnimeEmbed HD Sub)',
-          type: 'embed',
-          url: `https://animeembed.com/embed/ani/${anime.id}/${i}?accent=6366f1`
-        },
-        {
-          name: 'Server 2 (AnimeEmbed English Dub)',
-          type: 'embed',
-          url: `https://animeembed.com/embed/ani/${anime.id}/${i}?track=dub&accent=6366f1`
-        },
-        {
-          name: 'Server 3 (Edge Mirror)',
-          type: 'embed',
-          url: `https://animeembed.com/embed/ani/${anime.id}/${i}?server=2&accent=6366f1`
         }
       ];
-
-      // If MyAnimeList ID is available, add MAL player server
-      if (anime.idMal) {
-        servers.push({
-          name: 'Server 4 (MAL Player)',
-          type: 'embed',
-          url: `https://animeembed.com/embed/mal/${anime.idMal}/${i}?accent=6366f1`
-        });
-      }
 
       // If official trailer is on YouTube, add as trailer & stream server
       if (anime.trailer && anime.trailer.site === 'youtube') {
