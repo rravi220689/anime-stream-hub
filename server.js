@@ -16,6 +16,7 @@ const {
   buildPlaylistLoadOptions
 } = require('./lib/official-youtube');
 const { getOfficialWatchLink } = require('./lib/official-watch-link');
+const { getOfficialCatalogLinks } = require('./lib/official-catalog-links');
 
 dotenv.config();
 
@@ -572,7 +573,8 @@ app.get('/api/anime/details/:id', async (req, res) => {
       justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(mainTitle)}`,
       tubi: 'https://tubitv.com/category/anime',
       pluto: 'https://pluto.tv/us/shows/category/anime/',
-      tms: TMS_CHANNEL_URL
+      tms: TMS_CHANNEL_URL,
+      ...getOfficialCatalogLinks(anime)
     };
 
     res.json({

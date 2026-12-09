@@ -585,7 +585,7 @@ class AnimeStreamApp {
   renderExternalMirrors() {
     if (!this.externalMirrorsRow || !this.externalMirrorsList) return;
     const mirrors = this.currentItem?.externalMirrors;
-    if (!mirrors || (!mirrors.justwatch && !mirrors.tubi && !mirrors.pluto && !mirrors.tms)) {
+    if (!mirrors || (!mirrors.justwatch && !mirrors.tubi && !mirrors.pluto && !mirrors.tms && !mirrors.tencent)) {
       this.externalMirrorsRow.classList.add('hidden');
       return;
     }
@@ -595,6 +595,7 @@ class AnimeStreamApp {
       ${mirrors.justwatch ? `<a href="${mirrors.justwatch}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="search"></i> Find legal availability</a>` : ''}
       ${mirrors.tubi ? `<a href="${mirrors.tubi}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Search Tubi</a>` : ''}
       ${mirrors.pluto ? `<a href="${mirrors.pluto}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> Pluto TV Anime</a>` : ''}
+      ${mirrors.tencent ? `<a href="${mirrors.tencent}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn">Search Tencent Video</a>` : ''}
       ${mirrors.tms ? `<a href="${mirrors.tms}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> TMS Official Episodes</a>` : ''}
     `;
     this.renderIcons();
@@ -919,7 +920,7 @@ class AnimeStreamApp {
       const response = await fetch(url);
       const result = await response.json();
       if (!response.ok || !result.success || !result.streamUrl) {
-        throw new Error(result.message || 'Stream resolution failed');
+        throw new Error(result.error || result.message || 'Stream resolution failed');
       }
       if (requestId !== this.streamRequestId) return;
       if (result.streamType === 'direct') {
@@ -954,7 +955,13 @@ class AnimeStreamApp {
 
     this.showPlayerLoading(false);
     console.error('Playback failed:', error);
-    this.showToast('This stream is unavailable. Check the official watch options below.', 'alert-triangle');
+    const timedOut = /timeout|timed out/i.test(String(error?.message || ''));
+    this.showToast(
+      timedOut
+        ? 'The episode source timed out. Try the official watch options below.'
+        : 'This stream is unavailable. Try the official watch options below.',
+      'alert-triangle'
+    );
   }
 
   playHlsStream(streamUrl, subtitleUrl, requestId, allowDirectFallback = true) {
