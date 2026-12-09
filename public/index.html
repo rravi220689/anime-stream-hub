@@ -155,6 +155,21 @@
             referrerpolicy="no-referrer-when-downgrade"
           ></iframe>
 
+          <!-- YouTube IFrame API host for official playlist playback. -->
+          <div id="officialPlaylistPlayer" class="video-frame hidden"></div>
+
+          <!-- Some licensed providers prohibit third-party iframe playback. -->
+          <div id="officialExternalWatch" class="official-external-watch hidden">
+            <div class="official-external-card">
+              <i data-lucide="shield-check"></i>
+              <h3 id="officialExternalTitle">Watch on the official service</h3>
+              <p>This provider does not allow playback inside this site. Continue to its official player.</p>
+              <a id="officialExternalLink" href="#" target="_blank" rel="noopener noreferrer">
+                Open official episode
+              </a>
+            </div>
+          </div>
+
           <!-- Native HTML5 / Hls.js Video Player for Direct MP4/M3U8 -->
           <video id="nativeVideo" class="video-element hidden" controls playsinline></video>
 

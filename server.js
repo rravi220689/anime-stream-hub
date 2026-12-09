@@ -10,6 +10,12 @@ const { Ytdl } = require('@distube/ytdl-core');
 const { ANIME } = require('@consumet/extensions');
 const { safeGet } = require('./lib/safe-fetch');
 const { makeProxyUrl, rewriteHlsManifest } = require('./lib/hls-manifest');
+const {
+  TMS_CHANNEL_URL,
+  findOfficialPlaylist,
+  buildPlaylistLoadOptions
+} = require('./lib/official-youtube');
+const { getOfficialWatchLink } = require('./lib/official-watch-link');
 
 dotenv.config();
 
@@ -454,6 +460,7 @@ app.get('/api/anime/details/:id', async (req, res) => {
           id
           idMal
           title { english romaji native }
+          synonyms
           coverImage { extraLarge large }
           bannerImage
           format
@@ -506,21 +513,42 @@ app.get('/api/anime/details/:id', async (req, res) => {
     const episodeCount = Math.min(Math.max(1, totalEps), 1500);
     const episodes = [];
     const mainTitle = anime.title.english || anime.title.romaji;
+    const officialPlaylist = findOfficialPlaylist(anime);
     const cleanSlug = encodeURIComponent(mainTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''));
 
     for (let i = 1; i <= episodeCount; i++) {
       // Find matching streaming episode if available
       const streamEp = anime.streamingEpisodes?.[i - 1];
 
-      const servers = [
-        {
-          name: 'In-Site HLS Player',
-          type: 'resolved-hls',
-          url: `/api/anime/stream?id=${anime.id}&episode=${i}`
-        }
-      ];
+      const servers = [];
 
-      // If official trailer is on YouTube, add as trailer & stream server
+      if (officialPlaylist) {
+        servers.push({
+          name: `Official YouTube: ${officialPlaylist.title}`,
+          type: 'official-youtube-playlist',
+          playlistId: officialPlaylist.playlistId,
+          playlistOptions: buildPlaylistLoadOptions(officialPlaylist.playlistId, i),
+          officialUrl: `https://www.youtube.com/playlist?list=${officialPlaylist.playlistId}`
+        });
+      }
+
+      const officialWatchLink = getOfficialWatchLink(streamEp);
+      if (officialWatchLink) {
+        servers.push({
+          name: `Official link (${officialWatchLink.site})`,
+          type: 'official-external',
+          site: officialWatchLink.site,
+          url: officialWatchLink.url
+        });
+      }
+
+      servers.push({
+        name: 'In-Site HLS Player',
+        type: 'resolved-hls',
+        url: `/api/anime/stream?id=${anime.id}&episode=${i}`
+      });
+
+      // Keep the trailer available, but never use it as an episode fallback.
       if (anime.trailer && anime.trailer.site === 'youtube') {
         servers.push({
           name: 'Official Trailer (YouTube HD)',
@@ -544,7 +572,7 @@ app.get('/api/anime/details/:id', async (req, res) => {
       justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(mainTitle)}`,
       tubi: 'https://tubitv.com/category/anime',
       pluto: 'https://pluto.tv/us/shows/category/anime/',
-      tms: 'https://tmsanime.com/anime-on-tms-official-channel'
+      tms: TMS_CHANNEL_URL
     };
 
     res.json({

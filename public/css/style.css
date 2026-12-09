@@ -870,6 +870,77 @@ body {
   border: none;
   display: block;
 }
+
+.official-external-watch {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: #f8fafc;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(99, 102, 241, 0.22), transparent 55%),
+    #080b14;
+  text-align: center;
+}
+
+.official-external-card {
+  display: flex;
+  max-width: 520px;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.official-external-card > i {
+  width: 34px;
+  height: 34px;
+  color: #a5b4fc;
+}
+
+.official-external-card h3,
+.official-external-card p {
+  margin: 0;
+}
+
+.official-external-card p {
+  color: #aab3c5;
+  line-height: 1.6;
+}
+
+.official-external-card a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  margin-top: 6px;
+  padding: 0 18px;
+  border-radius: 10px;
+  background: #6366f1;
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.official-external-card a:hover {
+  background: #4f46e5;
+}
+
+.download-unavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.download-unavailable p {
+  margin: 0;
+}
 .video-element {
   object-fit: contain;
   background: #000;

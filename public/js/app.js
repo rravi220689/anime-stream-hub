@@ -19,6 +19,10 @@ class AnimeStreamApp {
     this.streamRequestId = 0;
     this.failedPlaybackServers = new Set();
     this.isCinemaMode = false;
+    this.youtubeApiPromise = null;
+    this.youtubePlaylistPromise = null;
+    this.youtubePlaylistPlayer = null;
+    this.youtubePlaylistRequestId = null;
 
     // Pagination State
     this.currentPage = 1;
@@ -80,6 +84,10 @@ class AnimeStreamApp {
     this.playerSection = document.getElementById('playerSection');
     this.videoContainer = document.getElementById('videoContainer');
     this.embedIframe = document.getElementById('embedIframe');
+    this.officialPlaylistPlayer = document.getElementById('officialPlaylistPlayer');
+    this.officialExternalWatch = document.getElementById('officialExternalWatch');
+    this.officialExternalTitle = document.getElementById('officialExternalTitle');
+    this.officialExternalLink = document.getElementById('officialExternalLink');
     this.nativeVideo = document.getElementById('nativeVideo');
     this.playerLoading = document.getElementById('playerLoading');
     this.playerTitle = document.getElementById('playerTitle');
@@ -439,6 +447,8 @@ class AnimeStreamApp {
   // 1. Play Anime Series or Movie
   async playAnime(id, episodeNumber = 1) {
     const requestId = ++this.streamRequestId;
+    this.stopOfficialPlaylistPlayer();
+    this.hideOfficialExternalWatch();
     this.showPlayerLoading(true);
     this.playerSection.classList.remove('hidden');
     this.scrollToPlayer();
@@ -491,6 +501,8 @@ class AnimeStreamApp {
   // 2. Play Direct MP4 / M3U8 Stream
   playDirectVideo(item) {
     const requestId = ++this.streamRequestId;
+    this.stopOfficialPlaylistPlayer();
+    this.hideOfficialExternalWatch();
     this.currentItem = {
       type: 'direct',
       id: item.id || 'custom-stream',
@@ -528,6 +540,8 @@ class AnimeStreamApp {
   // 3. Play YouTube Video directly on site
   playYouTubeVideo(item) {
     ++this.streamRequestId;
+    this.stopOfficialPlaylistPlayer();
+    this.hideOfficialExternalWatch();
     const videoId = item.id;
     this.currentItem = {
       type: 'youtube',
@@ -588,6 +602,7 @@ class AnimeStreamApp {
 
   switchYouTubeServer(mode) {
     if (!this.currentItem || this.currentItem.type !== 'youtube') return;
+    this.stopOfficialPlaylistPlayer();
     this.showPlayerLoading(true);
     const videoId = this.currentItem.id;
     if (mode === 'nocookie') {
@@ -600,6 +615,164 @@ class AnimeStreamApp {
     this.loadTimeout = setTimeout(() => this.showPlayerLoading(false), 1500);
   }
 
+  loadYouTubeIframeApi() {
+    if (window.YT?.Player) return Promise.resolve(window.YT);
+    if (this.youtubeApiPromise) return this.youtubeApiPromise;
+
+    this.youtubeApiPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('YouTube player API did not load'));
+      }, 15000);
+      const finish = (error = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (error) reject(error);
+        else resolve(window.YT);
+      };
+
+      const previousReady = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        try {
+          if (typeof previousReady === 'function') previousReady();
+        } catch (error) {
+          console.warn('Existing YouTube API callback failed:', error);
+        }
+        finish(window.YT?.Player ? null : new Error('YouTube player API is unavailable'));
+      };
+
+      let script = document.querySelector('script[data-youtube-iframe-api]');
+      if (!script) {
+        script = document.createElement('script');
+        script.src = 'https://www.youtube.com/iframe_api';
+        script.async = true;
+        script.dataset.youtubeIframeApi = 'true';
+        script.onerror = () => finish(new Error('Could not load the YouTube player API'));
+        document.head.appendChild(script);
+      }
+    }).catch(error => {
+      this.youtubeApiPromise = null;
+      throw error;
+    });
+
+    return this.youtubeApiPromise;
+  }
+
+  ensureOfficialPlaylistPlayer() {
+    if (this.youtubePlaylistPromise) return this.youtubePlaylistPromise;
+    if (this.youtubePlaylistPlayer) return Promise.resolve(this.youtubePlaylistPlayer);
+
+    this.youtubePlaylistPromise = this.loadYouTubeIframeApi().then(YT => new Promise((resolve, reject) => {
+      try {
+        this.youtubePlaylistPlayer = new YT.Player(this.officialPlaylistPlayer.id, {
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            autoplay: 1,
+            controls: 1,
+            playsinline: 1,
+            rel: 0,
+            origin: window.location.origin
+          },
+          events: {
+            onReady: event => {
+              this.youtubePlaylistPlayer = event.target;
+              resolve(event.target);
+            },
+            onStateChange: event => {
+              if (this.youtubePlaylistRequestId !== this.streamRequestId) return;
+              if (event.data === window.YT.PlayerState.PLAYING) {
+                this.showPlayerLoading(false);
+              }
+            },
+            onError: event => {
+              const requestId = this.youtubePlaylistRequestId;
+              if (requestId === null || requestId !== this.streamRequestId) return;
+              this.handleStreamFailure(new Error(`Official YouTube player error (${event.data})`), requestId);
+            }
+          }
+        });
+      } catch (error) {
+        reject(error);
+      }
+    })).catch(error => {
+      this.youtubePlaylistPromise = null;
+      this.youtubePlaylistPlayer = null;
+      throw error;
+    });
+
+    return this.youtubePlaylistPromise;
+  }
+
+  stopOfficialPlaylistPlayer() {
+    this.youtubePlaylistRequestId = null;
+    if (this.youtubePlaylistPlayer) {
+      try {
+        this.youtubePlaylistPlayer.stopVideo();
+      } catch (error) {
+        console.warn('Could not stop official YouTube playlist:', error);
+      }
+    }
+    this.officialPlaylistPlayer?.classList.add('hidden');
+  }
+
+  hideOfficialExternalWatch() {
+    this.officialExternalWatch?.classList.add('hidden');
+    if (this.officialExternalLink) this.officialExternalLink.href = '#';
+  }
+
+  showOfficialExternalWatch(server) {
+    let url;
+    try {
+      url = new URL(server.url);
+    } catch (_) {
+      this.showToast('The official watch link is invalid.', 'alert-circle');
+      return false;
+    }
+    if (url.protocol !== 'https:') {
+      this.showToast('The official watch link is not secure.', 'alert-circle');
+      return false;
+    }
+
+    const provider = String(server.site || 'official provider');
+    this.officialExternalTitle.textContent = `Watch on ${provider}`;
+    this.officialExternalLink.textContent = `Open ${provider} episode`;
+    this.officialExternalLink.href = url.href;
+    this.officialExternalWatch.classList.remove('hidden');
+    return true;
+  }
+
+  async loadOfficialPlaylist(server, requestId) {
+    this.youtubePlaylistRequestId = requestId;
+    this.embedIframe.classList.add('hidden');
+    this.embedIframe.src = '';
+    this.officialPlaylistPlayer.classList.remove('hidden');
+    this.showPlayerLoading(true);
+
+    try {
+      const player = await this.ensureOfficialPlaylistPlayer();
+      if (requestId !== this.streamRequestId) return;
+      if (!server.playlistOptions ||
+          server.playlistOptions.list !== server.playlistId ||
+          !Number.isInteger(server.playlistOptions.index) ||
+          server.playlistOptions.index < 0) {
+        throw new Error('Official playlist episode mapping is invalid');
+      }
+      player.loadPlaylist(server.playlistOptions);
+      if (this.loadTimeout) clearTimeout(this.loadTimeout);
+      this.loadTimeout = setTimeout(() => {
+        if (requestId === this.streamRequestId) this.showPlayerLoading(false);
+      }, 10000);
+    } catch (error) {
+      if (requestId !== this.streamRequestId) return;
+      console.error('Official YouTube playlist could not start:', error);
+      this.handleStreamFailure(error, requestId);
+    }
+  }
+
   openExternalStream() {
     if (!this.currentItem) {
       this.showToast('Select an item to stream first', 'alert-circle');
@@ -610,7 +783,9 @@ class AnimeStreamApp {
     const fallbackServer = currentServer?.type === 'resolved-hls'
       ? servers.find(server => server.type === 'embed')
       : null;
-    const streamUrl = fallbackServer?.url || currentServer?.url || this.embedIframe.src || this.currentItem.videoUrl;
+    const streamUrl = currentServer?.type === 'official-youtube-playlist'
+      ? `https://www.youtube.com/playlist?list=${encodeURIComponent(currentServer.playlistId)}`
+      : (fallbackServer?.url || currentServer?.url || this.embedIframe.src || this.currentItem.videoUrl);
     if (streamUrl) {
       window.open(streamUrl, '_blank', 'noopener,noreferrer');
       this.showToast('Opened stream in external player', 'external-link');
@@ -624,6 +799,7 @@ class AnimeStreamApp {
     const requestId = ++this.streamRequestId;
     if (this.loadTimeout) clearTimeout(this.loadTimeout);
     this.embedIframe.onload = null;
+    this.hideOfficialExternalWatch();
     const epData = this.currentItem.episodesList[this.currentEpisode - 1];
     if (!epData || !epData.servers || epData.servers.length === 0) {
       this.showToast('Episode streaming servers not found', 'alert-circle');
@@ -654,8 +830,26 @@ class AnimeStreamApp {
       this.hls = null;
     }
 
-    if (selectedServer.type === 'resolved-hls' ||
+    if (selectedServer.type === 'official-external') {
+      this.stopOfficialPlaylistPlayer();
+      this.embedIframe.classList.add('hidden');
+      this.embedIframe.src = '';
+      this.nativeVideo.classList.add('hidden');
+      this.nativeVideo.pause();
+      this.nativeVideo.removeAttribute('src');
+      this.nativeVideo.load();
+      if (this.showOfficialExternalWatch(selectedServer)) {
+        this.showPlayerLoading(false);
+      }
+    } else if (selectedServer.type === 'official-youtube-playlist') {
+      this.nativeVideo.classList.add('hidden');
+      this.nativeVideo.pause();
+      this.nativeVideo.removeAttribute('src');
+      this.nativeVideo.load();
+      this.loadOfficialPlaylist(selectedServer, requestId);
+    } else if (selectedServer.type === 'resolved-hls' ||
         (this.currentItem.type === 'anime' && selectedServer.type === 'embed')) {
+      this.stopOfficialPlaylistPlayer();
       // Anime provider pages commonly block iframe embedding. Resolve legacy
       // embed-server entries through the same in-site native player instead.
       const streamUrl = selectedServer.type === 'resolved-hls'
@@ -663,6 +857,7 @@ class AnimeStreamApp {
         : `/api/anime/stream?id=${encodeURIComponent(this.currentItem.id)}&episode=${this.currentEpisode}`;
       this.loadResolvedAnimeStream(streamUrl, requestId);
     } else if (selectedServer.type === 'hls' || selectedServer.type === 'direct') {
+      this.stopOfficialPlaylistPlayer();
       this.embedIframe.classList.add('hidden');
       this.embedIframe.src = '';
       this.nativeVideo.classList.remove('hidden');
@@ -674,6 +869,7 @@ class AnimeStreamApp {
         this.playNativeVideo(selectedServer.url, requestId);
       }
     } else {
+      this.stopOfficialPlaylistPlayer();
       if (this.hls) {
         this.hls.destroy();
         this.hls = null;
@@ -709,6 +905,7 @@ class AnimeStreamApp {
   }
 
   async loadResolvedAnimeStream(url, requestId) {
+    this.stopOfficialPlaylistPlayer();
     this.embedIframe.classList.add('hidden');
     this.embedIframe.src = '';
     this.nativeVideo.classList.remove('hidden');
@@ -744,7 +941,7 @@ class AnimeStreamApp {
     const servers = this.currentItem?.episodesList?.[this.currentEpisode - 1]?.servers || [];
     const fallbackIndex = servers.findIndex((server, index) =>
       index !== this.currentServerIndex &&
-      ['resolved-hls', 'hls', 'direct'].includes(server.type) &&
+      ['resolved-hls', 'hls', 'direct', 'official-youtube-playlist', 'official-external'].includes(server.type) &&
       !this.failedPlaybackServers.has(`${this.currentEpisode}:${index}`)
     );
 
@@ -977,6 +1174,8 @@ class AnimeStreamApp {
 
   closePlayer() {
     ++this.streamRequestId;
+    this.stopOfficialPlaylistPlayer();
+    this.hideOfficialExternalWatch();
     if (this.hls) {
       this.hls.destroy();
       this.hls = null;
@@ -1062,6 +1261,8 @@ class AnimeStreamApp {
     }
 
     // Generic Web Embed (e.g. Gogoanime, Animepahe, VidSrc embed link)
+    this.stopOfficialPlaylistPlayer();
+    this.hideOfficialExternalWatch();
     this.currentItem = {
       type: 'embed',
       id: 'custom-embed-' + Date.now(),
@@ -1104,6 +1305,7 @@ class AnimeStreamApp {
     const optionsList = document.getElementById('downloadOptionsList');
     const mirrorsSection = document.getElementById('downloadMirrorsSection');
     const mirrorsList = document.getElementById('downloadMirrorsList');
+    const filterBar = document.querySelector('.dl-filter-bar');
 
     const item = this.currentItem;
     const isAnime = item.type === 'anime';
@@ -1119,11 +1321,63 @@ class AnimeStreamApp {
 
     optionsList.innerHTML = '<div class="spinner" style="margin: 25px auto;"></div>';
     if (mirrorsSection) mirrorsSection.classList.add('hidden');
+    if (filterBar) filterBar.classList.remove('hidden');
     modal.classList.remove('hidden');
 
     // Reset filter chips to 'All'
     this.currentDlFilter = 'all';
     document.querySelectorAll('.dl-chip').forEach(c => c.classList.toggle('active', c.getAttribute('data-filter') === 'all'));
+
+    const selectedEpisode = item.episodesList?.[this.currentEpisode - 1];
+    const selectedServer = selectedEpisode?.servers?.[this.currentServerIndex] || selectedEpisode?.servers?.[0];
+    if (selectedServer?.type === 'official-external') {
+      let officialUrl;
+      try {
+        officialUrl = new URL(selectedServer.url);
+      } catch (_) {
+        officialUrl = null;
+      }
+      if (!officialUrl || officialUrl.protocol !== 'https:') {
+        optionsList.textContent = 'The official provider link is unavailable.';
+        return;
+      }
+
+      dlSub.textContent = `${epText} • Official ${selectedServer.site} page`;
+      if (filterBar) filterBar.classList.add('hidden');
+      const notice = document.createElement('div');
+      notice.className = 'download-unavailable';
+      const message = document.createElement('p');
+      message.textContent = 'This episode is hosted by an official streaming service. Downloads are not provided by this site.';
+      const providerNote = document.createElement('p');
+      providerNote.textContent = 'Continue to the provider to watch. Offline viewing depends on its app, plan, and region.';
+      const link = document.createElement('a');
+      link.href = officialUrl.href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'mirror-link-btn';
+      link.textContent = `Open official ${selectedServer.site} episode`;
+      notice.append(message, providerNote, link);
+      optionsList.replaceChildren(notice);
+      return;
+    }
+
+    if (selectedServer?.type === 'official-youtube-playlist' &&
+        /^[\w-]{10,}$/.test(selectedServer.playlistId || '')) {
+      dlSub.textContent = `${epText} • Official YouTube player`;
+      if (filterBar) filterBar.classList.add('hidden');
+      optionsList.innerHTML = `
+        <div class="download-unavailable">
+          <p>This episode is hosted by the official YouTube channel. Downloads are not provided by this site.</p>
+          <p>Use YouTube's own offline-viewing option where available.</p>
+          <a href="https://www.youtube.com/playlist?list=${encodeURIComponent(selectedServer.playlistId)}"
+             target="_blank" rel="noopener noreferrer" class="mirror-link-btn">
+            <i data-lucide="youtube"></i> Open official playlist
+          </a>
+        </div>
+      `;
+      this.renderIcons();
+      return;
+    }
 
     try {
       let streamUrl = '';
