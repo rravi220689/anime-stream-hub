@@ -538,11 +538,13 @@ app.get('/api/anime/details/:id', async (req, res) => {
       });
     }
 
-    // Direct search links for popular external aggregators
+    // Official, ad-supported services and a legal availability guide.
+    // These open the provider's own player; they are not proxied or downloaded.
     const externalMirrors = {
-      gogoanime: `https://anitaku.to/search.html?keyword=${encodeURIComponent(mainTitle)}`,
-      animepahe: `https://animepahe.ru`,
-      hianime: `https://hianime.to/search?keyword=${encodeURIComponent(mainTitle)}`
+      justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(mainTitle)}`,
+      tubi: 'https://tubitv.com/category/anime',
+      pluto: 'https://pluto.tv/us/shows/category/anime/',
+      tms: 'https://tmsanime.com/anime-on-tms-official-channel'
     };
 
     res.json({

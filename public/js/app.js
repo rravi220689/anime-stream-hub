@@ -571,16 +571,17 @@ class AnimeStreamApp {
   renderExternalMirrors() {
     if (!this.externalMirrorsRow || !this.externalMirrorsList) return;
     const mirrors = this.currentItem?.externalMirrors;
-    if (!mirrors || (!mirrors.gogoanime && !mirrors.animepahe && !mirrors.hianime)) {
+    if (!mirrors || (!mirrors.justwatch && !mirrors.tubi && !mirrors.pluto && !mirrors.tms)) {
       this.externalMirrorsRow.classList.add('hidden');
       return;
     }
 
     this.externalMirrorsRow.classList.remove('hidden');
     this.externalMirrorsList.innerHTML = `
-      ${mirrors.gogoanime ? `<a href="${mirrors.gogoanime}" target="_blank" rel="noopener" class="mirror-link-btn"><i data-lucide="play-circle"></i> Watch on Gogoanime</a>` : ''}
-      ${mirrors.animepahe ? `<a href="${mirrors.animepahe}" target="_blank" rel="noopener" class="mirror-link-btn"><i data-lucide="external-link"></i> Watch on AnimePahe</a>` : ''}
-      ${mirrors.hianime ? `<a href="${mirrors.hianime}" target="_blank" rel="noopener" class="mirror-link-btn"><i data-lucide="tv"></i> Watch on HiAnime</a>` : ''}
+      ${mirrors.justwatch ? `<a href="${mirrors.justwatch}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="search"></i> Find legal availability</a>` : ''}
+      ${mirrors.tubi ? `<a href="${mirrors.tubi}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Search Tubi</a>` : ''}
+      ${mirrors.pluto ? `<a href="${mirrors.pluto}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> Pluto TV Anime</a>` : ''}
+      ${mirrors.tms ? `<a href="${mirrors.tms}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> TMS Official Episodes</a>` : ''}
     `;
     this.renderIcons();
   }
@@ -756,7 +757,7 @@ class AnimeStreamApp {
 
     this.showPlayerLoading(false);
     console.error('Playback failed:', error);
-    this.showToast('Could not play this video. Try another server or open it externally.', 'alert-triangle');
+    this.showToast('This stream is unavailable. Check the official watch options below.', 'alert-triangle');
   }
 
   playHlsStream(streamUrl, subtitleUrl, requestId, allowDirectFallback = true) {
