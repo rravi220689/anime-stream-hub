@@ -16,6 +16,7 @@ public class TvAnimeItem implements Serializable {
     public String type; // "anime", "youtube", "direct"
     public String videoUrl;
     public String streamType;
+    public String mimeType;
     public String description;
 
     public TvAnimeItem() {}

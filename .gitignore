@@ -13,4 +13,6 @@ build/
 local.properties
 *.iml
 .idea/
+*.jks
+.signing.properties
 

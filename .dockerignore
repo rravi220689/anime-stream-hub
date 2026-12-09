@@ -4,3 +4,8 @@ node_modules/
 .env
 npm-debug.log*
 .DS_Store
+android-app/
+android-tv/
+keystore/
+test/
+README.md

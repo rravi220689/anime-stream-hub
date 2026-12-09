@@ -167,7 +167,7 @@ cd anime-stream-hub/android-app
 # 1. Ensure JAVA_HOME points to JDK 17 or JDK 21
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 
-# 2. Build Signed Production Release APK (v1 + v2 signed with anistream-release.jks)
+# 2. Build Signed Production Release APK (requires signing secrets in environment or Gradle properties)
 ./gradlew assembleRelease
 # Output: app/build/outputs/apk/release/app-release.apk (7.6 MB)
 
@@ -285,8 +285,7 @@ Verify APK signature integrity and certificates:
 
 # Inspect Keystore certificate details
 keytool -list -v \
-  -keystore keystore/anistream-release.jks \
-  -storepass anistream123
+  -keystore "$ANISTREAM_STORE_FILE"
 ```
 
 ---
@@ -464,16 +463,14 @@ anime-stream-hub/
 │   ├── gradlew
 │   └── app/
 │       ├── build.gradle  # Mobile app build config (versionCode 2, versionName "1.0.1"), signing config & dependencies
-│       ├── anistream-release.jks # Release signing keystore
-│       └── src/main/     # Java code (AppUpdater, DownloadHelper), layouts, and drawables
+│       └── src/main/     # Java code, layouts, and drawables
 └── android-tv/           # 📺 Standalone Android TV Subproject (v1.0.1)
     ├── build.gradle      # Root Gradle script for TV app
     ├── settings.gradle
     ├── gradlew
     └── app/
         ├── build.gradle  # TV app build config (versionCode 2, versionName "1.0.1"), signing config & Leanback UI dependencies
-        ├── anistream-release.jks # Release signing keystore
-        └── src/main/     # Java code (TvAppUpdater, TvMainActivity), TV rails, D-pad remote handlers
+        └── src/main/     # Java code, layouts, and drawables
 ```
 
 ---

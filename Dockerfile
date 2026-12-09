@@ -24,6 +24,8 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 # Copy application source
 COPY server.js ./
 COPY public ./public
+COPY lib ./lib
+COPY releases ./releases
 
 # Use non-root node user for security
 RUN chown -R node:node /app

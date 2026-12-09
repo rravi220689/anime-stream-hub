@@ -2,6 +2,17 @@ plugins {
     id 'com.android.application'
 }
 
+def releaseStoreFile = providers.gradleProperty('ANISTREAM_STORE_FILE')
+        .orElse(providers.environmentVariable('ANISTREAM_STORE_FILE')).getOrNull()
+def releaseStorePassword = providers.gradleProperty('ANISTREAM_STORE_PASSWORD')
+        .orElse(providers.environmentVariable('ANISTREAM_STORE_PASSWORD')).getOrNull()
+def releaseKeyAlias = providers.gradleProperty('ANISTREAM_KEY_ALIAS')
+        .orElse(providers.environmentVariable('ANISTREAM_KEY_ALIAS')).getOrNull()
+def releaseKeyPassword = providers.gradleProperty('ANISTREAM_KEY_PASSWORD')
+        .orElse(providers.environmentVariable('ANISTREAM_KEY_PASSWORD')).getOrNull()
+def hasReleaseSigning = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword]
+        .every { it != null && !it.trim().isEmpty() }
+
 android {
     namespace 'com.anistream.tv'
     compileSdk 34
@@ -22,10 +33,10 @@ android {
 
     signingConfigs {
         release {
-            storeFile file('anistream-release.jks')
-            storePassword 'anistream_release_pass'
-            keyAlias 'anistream'
-            keyPassword 'anistream_release_pass'
+            if (releaseStoreFile) storeFile file(releaseStoreFile)
+            if (releaseStorePassword) storePassword releaseStorePassword
+            if (releaseKeyAlias) keyAlias releaseKeyAlias
+            if (releaseKeyPassword) keyPassword releaseKeyPassword
             v1SigningEnabled true
             v2SigningEnabled true
         }
@@ -34,7 +45,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.release
+            if (hasReleaseSigning) signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }

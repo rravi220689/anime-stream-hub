@@ -7,6 +7,9 @@ const https = require('https');
 const dotenv = require('dotenv');
 const { spawn } = require('child_process');
 const { Ytdl } = require('@distube/ytdl-core');
+const { ANIME } = require('@consumet/extensions');
+const { safeGet } = require('./lib/safe-fetch');
+const { makeProxyUrl, rewriteHlsManifest } = require('./lib/hls-manifest');
 
 dotenv.config();
 
@@ -26,6 +29,10 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/releases', express.static(path.join(__dirname, 'releases')));
+app.use('/vendor/hls', express.static(path.join(__dirname, 'node_modules', 'hls.js', 'dist'), {
+  immutable: true,
+  maxAge: '1y'
+}));
 
 // Simple in-memory cache to reduce external API requests and prevent rate-limiting
 const cache = new Map();
@@ -579,20 +586,30 @@ app.get('/api/anime/details/:id', async (req, res) => {
 app.get('/api/anime/stream', async (req, res) => {
   try {
     const id = req.query.id;
-    const episode = req.query.episode || 1;
-    if (!id) return res.status(400).json({ success: false, message: 'Missing anime id' });
+    const episode = Number.parseInt(req.query.episode, 10) || 1;
+    if (!/^\d+$/.test(String(id || ''))) {
+      return res.status(400).json({ success: false, message: 'A numeric anime id is required' });
+    }
+    if (episode < 1 || episode > 1500) {
+      return res.status(400).json({ success: false, message: 'Episode must be between 1 and 1500' });
+    }
     const resolved = await resolveAnimeEmbedSource(id, episode);
-    const host = req.headers.host || `127.0.0.1:${PORT}`;
-    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-    const baseUrl = `${proto}://${host}`;
-    const proxyStreamUrl = `${baseUrl}/api/proxy/hls/master.m3u8?url=${encodeURIComponent(resolved.masterM3u8Url)}&embed=${encodeURIComponent(resolved.embedUrl)}`;
+    const isHls = /\.m3u8(?:$|[?#])/i.test(resolved.masterM3u8Url);
+    const proxyStreamUrl = isHls
+      ? `/api/proxy/hls/master.m3u8?url=${encodeURIComponent(resolved.masterM3u8Url)}&referer=${encodeURIComponent(resolved.embedUrl)}`
+      : makeProxyUrl(resolved.masterM3u8Url, resolved.embedUrl);
+    const streamPath = new URL(resolved.masterM3u8Url).pathname.toLowerCase();
+    const mimeType = isHls
+      ? 'application/x-mpegURL'
+      : (streamPath.endsWith('.webm') ? 'video/webm' : 'video/mp4');
     const proxySubUrl = resolved.subtitleUrl
-      ? `${baseUrl}/api/download/subtitle?subUrl=${encodeURIComponent(resolved.subtitleUrl)}&embed=${encodeURIComponent(resolved.embedUrl)}&format=vtt`
+      ? `/api/proxy/subtitle?url=${encodeURIComponent(resolved.subtitleUrl)}&referer=${encodeURIComponent(resolved.embedUrl)}`
       : null;
     res.json({
       success: true,
       streamUrl: proxyStreamUrl,
-      rawMasterUrl: resolved.masterM3u8Url,
+      streamType: isHls ? 'hls' : 'direct',
+      mimeType,
       subtitleUrl: proxySubUrl,
       tracks: resolved.tracks,
       embedUrl: resolved.embedUrl
@@ -600,6 +617,32 @@ app.get('/api/anime/stream', async (req, res) => {
   } catch (err) {
     console.error('Anime stream resolution failed:', err.message);
     res.status(500).json({ success: false, message: 'Stream resolution failed', error: err.message });
+  }
+});
+
+app.get('/api/proxy/subtitle', async (req, res) => {
+  let upstream;
+  try {
+    if (typeof req.query.url !== 'string') {
+      return res.status(400).send('Missing subtitle URL');
+    }
+    upstream = await safeGet(req.query.url, {
+      headers: getAnimeBrowserHeaders(req.query.referer),
+      responseType: 'text',
+      timeout: 15000,
+      maxContentLength: 3 * 1024 * 1024
+    });
+    const body = String(upstream.data).replace(/^\uFEFF/, '');
+    res.setHeader('Content-Type', body.trimStart().startsWith('WEBVTT')
+      ? 'text/vtt; charset=utf-8'
+      : 'application/x-subrip; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(body);
+  } catch (error) {
+    res.status(502).send('Subtitle source is unavailable');
+  } finally {
+    upstream?.dispose?.();
   }
 });
 
@@ -692,11 +735,18 @@ function extractAnimeEmbedUrl(rawUrl, id, episode = 1) {
 
 // Shared browser headers for AnimeEmbed Cloudflare bypass
 function getAnimeBrowserHeaders(referer = 'https://animeembed.com/') {
-  const ref = (referer && typeof referer === 'string' && referer.startsWith('http')) ? referer : 'https://animeembed.com/';
+  let ref = 'https://animeembed.com/';
+  try {
+    const candidate = new URL(referer);
+    if (['http:', 'https:'].includes(candidate.protocol) && !candidate.username && !candidate.password) {
+      ref = candidate.href;
+    }
+  } catch (_) {}
+  const origin = new URL(ref).origin;
   return {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     'Referer': ref,
-    'Origin': 'https://animeembed.com',
+    'Origin': origin,
     'Accept': '*/*',
     'Sec-Ch-Ua': '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
     'Sec-Ch-Ua-Mobile': '?0',
@@ -709,21 +759,133 @@ function getAnimeBrowserHeaders(referer = 'https://animeembed.com/') {
   };
 }
 
-// Helper to resolve full anime stream M3U8 and English subtitles from animeembed.com
+function normalizeAnimeTitle(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/\b\d+(?:st|nd|rd|th)?\s+season\b/g, ' ')
+    .replace(/\b(the|season|part|cour|tv)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function titleMatchScore(candidate, titles) {
+  const candidateTitle = normalizeAnimeTitle(candidate);
+  if (!candidateTitle) return 0;
+  return Math.max(...titles.map(title => {
+    const target = normalizeAnimeTitle(title);
+    if (!target) return 0;
+    if (candidateTitle === target) return 100;
+    if (candidateTitle.startsWith(target) || target.startsWith(candidateTitle)) return 85;
+    if (candidateTitle.includes(target) || target.includes(candidateTitle)) return 70;
+    return 0;
+  }), 0);
+}
+
+async function resolveFromAnimeProvider(Provider, animeId, episodeNumber, titles) {
+  const provider = new Provider();
+  if (provider.client?.defaults) provider.client.defaults.timeout = 8000;
+
+  const search = await provider.search(titles.find(Boolean));
+  const matches = (search.results || [])
+    .map(result => ({
+      result,
+      score: titleMatchScore(
+        typeof result.title === 'string' ? result.title : result.title?.english || result.title?.romaji,
+        titles
+      )
+    }))
+    .filter(match => match.score >= 70)
+    .sort((a, b) => b.score - a.score);
+
+  if (!matches.length) throw new Error(`${provider.name} did not find a matching title`);
+  const info = await provider.fetchAnimeInfo(matches[0].result.id);
+  const episode = (info.episodes || []).find(item => Number(item.number) === episodeNumber);
+  if (!episode) throw new Error(`${provider.name} has no episode ${episodeNumber}`);
+
+  const source = await provider.fetchEpisodeSources(episode.id);
+  const sourceList = Array.isArray(source.sources) ? source.sources : [];
+  const selected = sourceList.find(item => item.isM3U8 || /\.m3u8(?:$|[?#])/i.test(item.url || '')) ||
+    sourceList.find(item => !item.isDASH) ||
+    sourceList[0];
+  if (!selected?.url) throw new Error(`${provider.name} returned no playable source`);
+
+  const englishSubtitle = (source.subtitles || []).find(track =>
+    /english|\ben\b/i.test(track.lang || '')
+  );
+  const referer = source.headers?.Referer || source.embedURL || info.url || 'https://hianime.to/';
+
+  return {
+    embedUrl: referer,
+    session: null,
+    masterM3u8Url: selected.url,
+    subtitlePath: englishSubtitle?.url || null,
+    subtitleUrl: englishSubtitle?.url || null,
+    tracks: source.subtitles || [],
+    provider: provider.name
+  };
+}
+
+async function resolveAnimeViaFallbackProvider(animeId, episodeNumber) {
+  const query = `query ($id: Int) {
+    Media(id: $id, type: ANIME) {
+      title { english romaji native userPreferred }
+      synonyms
+    }
+  }`;
+  const data = await fetchAniList(query, { id: Number(animeId) });
+  const media = data.Media;
+  if (!media) throw new Error('Anime title was not found in AniList');
+
+  const titles = [
+    media.title?.english,
+    media.title?.romaji,
+    media.title?.native,
+    media.title?.userPreferred,
+    ...(media.synonyms || [])
+  ].filter(Boolean);
+
+  const failures = [];
+  for (const Provider of [ANIME.Hianime, ANIME.AnimePahe]) {
+    try {
+      return await resolveFromAnimeProvider(Provider, animeId, episodeNumber, titles);
+    } catch (error) {
+      failures.push(`${Provider.name}: ${error.message}`);
+    }
+  }
+  throw new Error(failures.join('; ') || 'No anime streaming provider is available');
+}
+
+// Resolve the preferred providers first, then retain AnimeEmbed as a final
+// compatibility fallback for existing clients and saved links.
 async function resolveAnimeEmbedSource(embedUrlOrId, epNum = 1) {
+  const requestedId = typeof embedUrlOrId === 'string'
+    ? (embedUrlOrId.match(/(?:ani|mal)\/(\d+)/)?.[1] || (/^\d+$/.test(embedUrlOrId) ? embedUrlOrId : null))
+    : null;
+  if (requestedId) {
+    try {
+      return await resolveAnimeViaFallbackProvider(requestedId, Number(epNum) || 1);
+    } catch (error) {
+      console.warn('Primary anime providers unavailable; trying AnimeEmbed:', error.message);
+    }
+  }
+
   const embedUrl = extractAnimeEmbedUrl(embedUrlOrId, embedUrlOrId, epNum) ||
     (typeof embedUrlOrId === 'string' && embedUrlOrId.startsWith('http') ? embedUrlOrId : `https://animeembed.com/embed/ani/${embedUrlOrId}/${epNum}?accent=6366f1`);
 
-  const pageResp = await axios.get(embedUrl, {
+  const pageResp = await safeGet(embedUrl, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
     },
-    httpsAgent: httpsAgent,
-    timeout: 12000
+    responseType: 'text',
+    timeout: 9000,
+    maxContentLength: 5 * 1024 * 1024
   });
 
-  const configMatch = pageResp.data.match(/<script type="application\/json" id="config">(.*?)<\/script>/s);
+  const pageHtml = pageResp.data;
+  pageResp.dispose();
+  const configMatch = pageHtml.match(/<script type="application\/json" id="config">(.*?)<\/script>/s);
   if (!configMatch) {
     throw new Error('Anime embed configuration not found');
   }
@@ -736,13 +898,17 @@ async function resolveAnimeEmbedSource(embedUrlOrId, epNum = 1) {
 
   const browserHeaders = getAnimeBrowserHeaders(embedUrl);
 
-  const srcResp = await axios.get(`https://animeembed.com/internal/source?session=${session}&server=1`, {
+  const sourceUrl = new URL('/internal/source', 'https://animeembed.com');
+  sourceUrl.searchParams.set('session', session);
+  sourceUrl.searchParams.set('server', '1');
+  const srcResp = await safeGet(sourceUrl.href, {
     headers: browserHeaders,
-    httpsAgent: httpsAgent,
-    timeout: 12000
+    timeout: 9000,
+    maxContentLength: 2 * 1024 * 1024
   });
 
   const sourceData = srcResp.data;
+  srcResp.dispose();
   const masterPath = sourceData.source;
   if (!masterPath) {
     throw new Error('No video stream source returned');
@@ -759,9 +925,9 @@ async function resolveAnimeEmbedSource(embedUrlOrId, epNum = 1) {
   return {
     embedUrl,
     session,
-    masterM3u8Url: `https://animeembed.com${masterPath}`,
+    masterM3u8Url: new URL(masterPath, 'https://animeembed.com/').href,
     subtitlePath,
-    subtitleUrl: subtitlePath ? `https://animeembed.com${subtitlePath}` : null,
+    subtitleUrl: subtitlePath ? new URL(subtitlePath, 'https://animeembed.com/').href : null,
     tracks: sourceData.tracks || []
   };
 }
@@ -796,11 +962,15 @@ function vttToSrt(vttText) {
 
 // 9a. Subtitle Downloader Endpoint (.srt and .vtt)
 app.get('/api/download/subtitle', async (req, res) => {
+  let subResp;
   try {
     const rawUrl = req.query.url || '';
     const title = req.query.title || 'anime_episode';
     const reqFormat = (req.query.format || 'srt').toLowerCase();
     const episode = req.query.episode || '1';
+    if (!['srt', 'vtt'].includes(reqFormat)) {
+      return res.status(400).send('Subtitle format must be srt or vtt');
+    }
 
     let subtitleMediaUrl = req.query.subUrl || '';
     let embedUrl = rawUrl;
@@ -815,21 +985,14 @@ app.get('/api/download/subtitle', async (req, res) => {
       return res.status(404).send('No English subtitles found for this episode');
     }
 
-    const browserHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      'Referer': req.query.embed || embedUrl || 'https://animeembed.com/',
-      'Origin': 'https://animeembed.com',
-      'Accept': '*/*'
-    };
-
-    const subResp = await axios.get(subtitleMediaUrl, {
-      headers: browserHeaders,
-      httpsAgent: httpsAgent,
+    subResp = await safeGet(subtitleMediaUrl, {
+      headers: getAnimeBrowserHeaders(req.query.embed || embedUrl),
       timeout: 15000,
-      responseType: 'text'
+      responseType: 'text',
+      maxContentLength: 3 * 1024 * 1024
     });
 
-    const cleanName = title.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 80) || 'subtitles';
+    const cleanName = String(title).replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 80) || 'subtitles';
     const filename = `${cleanName}.${reqFormat}`;
 
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -848,7 +1011,9 @@ app.get('/api/download/subtitle', async (req, res) => {
     }
   } catch (err) {
     console.error('Subtitle download proxy error:', err.message);
-    res.status(500).send('Failed to stream subtitles: ' + err.message);
+    if (!res.headersSent) res.status(502).send('Failed to fetch subtitle source');
+  } finally {
+    subResp?.dispose?.();
   }
 });
 
@@ -862,13 +1027,15 @@ app.get('/api/download/resolve', async (req, res) => {
     const isMovie = req.query.format === 'MOVIE' || title.toLowerCase().includes('movie');
     const sizes = calculateFileSizes(duration, isMovie);
     const episode = req.query.episode || '1';
+    const streamType = typeof req.query.streamType === 'string' ? req.query.streamType.toLowerCase() : '';
 
     const safeTitle = encodeURIComponent(title.replace(/[^a-zA-Z0-9 _-]/g, '').trim());
 
     const isAnime = type === 'anime' || videoUrl.includes('animeembed.com') || videoUrl.includes('/embed/ani/');
     const ytMatch = videoUrl.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
     let videoId = ytMatch ? ytMatch[1] : (type === 'youtube' ? req.query.id : null);
-    const isDirectVideo = videoUrl.includes('.mp4') || videoUrl.includes('.webm');
+    const isHlsSource = streamType === 'hls' || /\.m3u8(?:$|[?#])/i.test(videoUrl);
+    const isDirectVideo = /\.(?:mp4|webm)(?:$|[?#])/i.test(videoUrl);
 
     let resolvedAnime = null;
     let subtitleUrl = null;
@@ -885,7 +1052,7 @@ app.get('/api/download/resolve', async (req, res) => {
       } catch (aErr) {
         console.warn('Anime stream pre-resolution:', aErr.message);
       }
-    } else if (!videoId && !isDirectVideo) {
+    } else if (!videoId && !isDirectVideo && !isHlsSource) {
       // For YouTube cartoons/videos, search YouTube but filter out short clips
       try {
         const cleanQuery = title.replace(/\s+/g, ' ').trim();
@@ -905,6 +1072,8 @@ app.get('/api/download/resolve', async (req, res) => {
       p.set('quality', quality);
       p.set('format', format);
       p.set('type', isAnime ? 'anime' : type);
+      p.set('streamType', streamType || (isHlsSource ? 'hls' : ''));
+      if (typeof req.query.referer === 'string') p.set('referer', req.query.referer);
       if (episode) p.set('episode', episode);
       if (videoId) p.set('id', videoId);
       else if (req.query.id) p.set('id', req.query.id);
@@ -913,7 +1082,7 @@ app.get('/api/download/resolve', async (req, res) => {
       return `/api/download/file?${p.toString()}`;
     };
 
-    const resolutions = [
+    let resolutions = [
       {
         quality: '1080p',
         format: 'mp4',
@@ -984,21 +1153,23 @@ app.get('/api/download/resolve', async (req, res) => {
         externalUrl: videoId ? `https://www.y2mate.com/youtube-mp3/${videoId}` : (videoUrl || null),
         subtitleUrl: null
       },
-      {
-        quality: '720p',
-        format: 'webm',
-        name: 'WebM Video Container',
-        badge: 'WEBM',
-        badgeType: 'webm',
-        size: sizes['webm'],
-        resolution: '1280x720',
-        bitrate: '~1.5 Mbps VP9',
-        recommended: false,
-        directUrl: buildDirectUrl('720p', 'webm'),
-        externalUrl: videoId ? `https://cobalt.tools/#https://www.youtube.com/watch?v=${videoId}` : (videoUrl || null),
-        subtitleUrl: subtitleUrl
-      }
     ];
+
+    // These inputs are passed through/remuxed at their source quality. Avoid
+    // advertising invented resolutions for them; YouTube's resolver selects a
+    // real video track for each quality option.
+    if (isAnime || (!videoId && (isDirectVideo || isHlsSource))) {
+      const originalVideo = resolutions.find(format => format.format === 'mp4');
+      const audioOnly = resolutions.find(format => format.format === 'mp3');
+      originalVideo.quality = 'original';
+      originalVideo.name = 'Original quality video';
+      originalVideo.badge = 'SOURCE';
+      originalVideo.size = 'Varies';
+      originalVideo.resolution = 'Source resolution';
+      originalVideo.bitrate = 'Original stream';
+      originalVideo.directUrl = buildDirectUrl('original', 'mp4');
+      resolutions = [originalVideo, audioOnly].filter(Boolean);
+    }
 
     // Add dedicated subtitle download option row
     if (subtitleUrl) {
@@ -1067,133 +1238,134 @@ app.get('/api/download/resolve', async (req, res) => {
   }
 });
 
-// 9b. Internal HLS Proxy for FFmpeg Remuxing (bypasses Cloudflare JA3 & 503 blocking)
-app.get('/api/proxy/hls/master.m3u8', async (req, res) => {
-  try {
-    const masterUrl = req.query.url;
-    const embedUrl = req.query.embed || 'https://animeembed.com/';
-    if (!masterUrl) return res.status(400).send('Missing master url');
-
-    let mResp = null;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      try {
-        if (attempt > 0) await new Promise(r => setTimeout(r, 700 + attempt * 200));
-        mResp = await axios.get(masterUrl, {
-          headers: getAnimeBrowserHeaders(embedUrl),
-          httpsAgent: httpsAgent,
-          timeout: 15000
-        });
-        break;
-      } catch (err) {
-        if (attempt === 5) throw err;
+function readStreamLimited(stream, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    stream.on('data', chunk => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        stream.destroy(new Error('Upstream playlist is too large'));
+        return;
       }
+      chunks.push(chunk);
+    });
+    stream.once('error', reject);
+    stream.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+}
+
+async function proxyHlsResource(req, res) {
+  let upstream;
+  try {
+    if (typeof req.query.url !== 'string') {
+      return res.status(400).send('Missing upstream URL');
     }
 
-    const host = req.headers.host || `127.0.0.1:${PORT}`;
-    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-    const baseUrl = `${proto}://${host}`;
+    const referer = typeof req.query.referer === 'string'
+      ? req.query.referer
+      : (typeof req.query.embed === 'string' ? req.query.embed : 'https://animeembed.com/');
+    const headers = getAnimeBrowserHeaders(referer);
+    if (req.headers.range) headers.Range = req.headers.range;
 
-    const rewritten = mResp.data.replace(/((?:https:\/\/animeembed\.com)?\/media\/[^\r\n]+)/g, (match) => {
-      const subPath = match.trim().replace(/^https:\/\/animeembed\.com/, '');
-      const fullUrl = 'https://animeembed.com' + subPath;
-      return `${baseUrl}/api/proxy/hls/sub.m3u8?url=${encodeURIComponent(fullUrl)}&embed=${encodeURIComponent(embedUrl)}`;
+    upstream = await safeGet(req.query.url, {
+      method: req.method === 'HEAD' ? 'head' : 'get',
+      headers,
+      responseType: 'stream',
+      timeout: 45000
     });
 
-    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.send(rewritten);
-  } catch (err) {
-    console.error('HLS master proxy error:', err.message);
-    res.status(500).send('Proxy master error: ' + err.message);
-  }
-});
+    const upstreamType = String(upstream.headers['content-type'] || '').toLowerCase();
+    const isPlaylist = /\.m3u8(?:$|[?#])/i.test(upstream.upstreamUrl) ||
+      upstreamType.includes('mpegurl') ||
+      upstreamType.includes('vnd.apple.mpegurl');
 
-app.get('/api/proxy/hls/sub.m3u8', async (req, res) => {
-  try {
-    const subUrl = req.query.url;
-    const embedUrl = req.query.embed || 'https://animeembed.com/';
-    if (!subUrl) return res.status(400).send('Missing sub playlist url');
-
-    let sResp = null;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      try {
-        if (attempt > 0) await new Promise(r => setTimeout(r, 700 + attempt * 200));
-        sResp = await axios.get(subUrl, {
-          headers: getAnimeBrowserHeaders(embedUrl),
-          httpsAgent: httpsAgent,
-          timeout: 15000
-        });
-        break;
-      } catch (err) {
-        if (attempt === 5) throw err;
-      }
+    if (req.method === 'HEAD') {
+      res.status(upstream.status);
+      if (upstream.headers['content-type']) res.setHeader('Content-Type', upstream.headers['content-type']);
+      if (upstream.headers['content-length']) res.setHeader('Content-Length', upstream.headers['content-length']);
+      if (upstream.headers['accept-ranges']) res.setHeader('Accept-Ranges', upstream.headers['accept-ranges']);
+      upstream.dispose();
+      return res.end();
     }
 
-    const host = req.headers.host || `127.0.0.1:${PORT}`;
-    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-    const baseUrl = `${proto}://${host}`;
+    if (isPlaylist) {
+      const playlist = await readStreamLimited(upstream.data, 2 * 1024 * 1024);
+      const rewritten = rewriteHlsManifest(playlist, upstream.upstreamUrl, referer);
+      upstream.dispose();
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(rewritten);
+    }
 
-    const rewritten = sResp.data.replace(/((?:https:\/\/animeembed\.com)?\/media\/[^\r\n]+)/g, (match) => {
-      const segPath = match.trim().replace(/^https:\/\/animeembed\.com/, '');
-      const fullUrl = 'https://animeembed.com' + segPath;
-      return `${baseUrl}/api/proxy/hls/segment.ts?url=${encodeURIComponent(fullUrl)}&embed=${encodeURIComponent(embedUrl)}`;
+    if (upstreamType.startsWith('text/html')) {
+      upstream.data.destroy();
+      upstream.dispose();
+      return res.status(502).send('The video host returned an HTML page instead of media');
+    }
+
+    res.status(upstream.status);
+    const safeContentType = /^[\w.+-]+\/[\w.+-]+(?:\s*;\s*charset=[\w-]+)?$/i.test(upstreamType)
+      ? upstream.headers['content-type']
+      : 'application/octet-stream';
+    res.setHeader('Content-Type', safeContentType);
+    for (const header of ['content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) {
+      if (upstream.headers[header]) res.setHeader(header, upstream.headers[header]);
+    }
+    res.setHeader('Cache-Control', 'private, max-age=30');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    upstream.data.once('close', () => upstream.dispose());
+    upstream.data.once('error', error => {
+      upstream.dispose();
+      if (!res.headersSent) res.status(502);
+      res.end();
+      console.warn('Upstream media stream ended:', error.message);
     });
-
-    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.send(rewritten);
-  } catch (err) {
-    console.error('HLS sub playlist proxy error:', err.message);
-    res.status(500).send('Proxy sub playlist error: ' + err.message);
+    req.once('aborted', () => upstream.data.destroy());
+    res.once('close', () => {
+      if (!res.writableEnded) upstream.data.destroy();
+      upstream.dispose();
+    });
+    upstream.data.pipe(res);
+  } catch (error) {
+    upstream?.data?.destroy?.();
+    upstream?.dispose?.();
+    console.error('HLS/media proxy error:', error.message);
+    if (!res.headersSent) res.status(502).send('The upstream video could not be loaded');
   }
-});
+}
 
-app.get('/api/proxy/hls/segment.ts', async (req, res) => {
-  try {
-    const segUrl = req.query.url;
-    const embedUrl = req.query.embed || 'https://animeembed.com/';
-    if (!segUrl) return res.status(400).send('Missing segment url');
-
-    let segResp = null;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      try {
-        if (attempt > 0) await new Promise(r => setTimeout(r, 600 + attempt * 200));
-        segResp = await axios.get(segUrl, {
-          headers: getAnimeBrowserHeaders(embedUrl),
-          httpsAgent: httpsAgent,
-          responseType: 'arraybuffer',
-          timeout: 25000
-        });
-        break;
-      } catch (err) {
-        if (attempt === 5) throw err;
-      }
-    }
-
-    res.setHeader('Content-Type', 'video/mp2t');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(Buffer.from(segResp.data));
-  } catch (err) {
-    console.error('HLS segment proxy error:', err.message);
-    res.status(500).send('Segment fetch error');
-  }
-});
+// HLS playlists, encryption keys, map files, and segments are all proxied
+// through one parser so relative and absolute URI references work consistently.
+app.get('/api/proxy/hls/master.m3u8', proxyHlsResource);
+app.get('/api/proxy/hls/sub.m3u8', proxyHlsResource);
+app.get('/api/proxy/hls/segment.ts', proxyHlsResource);
+app.get('/api/proxy/hls/resource', proxyHlsResource);
+app.head('/api/proxy/hls/resource', proxyHlsResource);
 
 // 9c. Direct Stream / File Downloader Proxy Endpoint with Content-Disposition
 app.get('/api/download/file', async (req, res) => {
   try {
-    const title = req.query.title || 'video';
-    const quality = req.query.quality || '1080p';
-    const format = (req.query.format || 'mp4').toLowerCase();
-    const type = req.query.type || 'video';
-    const fileUrl = req.query.url || '';
+    const title = typeof req.query.title === 'string' ? req.query.title : 'video';
+    const quality = typeof req.query.quality === 'string' ? req.query.quality : '1080p';
+    const format = (typeof req.query.format === 'string' ? req.query.format : 'mp4').toLowerCase();
+    const type = typeof req.query.type === 'string' ? req.query.type : 'video';
+    const fileUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const episode = req.query.episode || '1';
-    let videoId = req.query.videoId || req.query.id || '';
+    let videoId = typeof req.query.videoId === 'string'
+      ? req.query.videoId
+      : (type === 'youtube' && typeof req.query.id === 'string' ? req.query.id : '');
+    if (!['mp4', 'mp3'].includes(format)) {
+      return res.status(400).send('Unsupported download format');
+    }
 
     const isAnime = type === 'anime' || fileUrl.includes('animeembed.com') || fileUrl.includes('/embed/ani/');
 
     const cleanName = title.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 80) || 'video';
-    const filename = `${cleanName}_${quality}.${format}`;
+    const cleanQuality = quality.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'default';
+    const filename = `${cleanName}_${cleanQuality}.${format}`;
 
     // Common headers enforcing genuine download to Downloads folder
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -1203,11 +1375,6 @@ app.get('/api/download/file', async (req, res) => {
 
     if (req.method === 'HEAD') {
       return res.end();
-    }
-
-    // Immediately flush headers so client (OkHttp / DownloadManager) receives HTTP 200 without timeout
-    if (typeof res.flushHeaders === 'function') {
-      res.flushHeaders();
     }
 
     // 1. ANIME: Stream directly via local HLS Proxy + FFmpeg (remux to MP4/MP3 with AAC stereo + English subtitles)
@@ -1222,15 +1389,17 @@ app.get('/api/download/file', async (req, res) => {
       let localSubPath = null;
       if (format !== 'mp3' && subVttUrl) {
         try {
-          const subResp = await axios.get(subVttUrl, {
+          const subResp = await safeGet(subVttUrl, {
             headers: getAnimeBrowserHeaders(embedUrl),
-            httpsAgent: httpsAgent,
-            timeout: 12000
+            responseType: 'text',
+            timeout: 12000,
+            maxContentLength: 3 * 1024 * 1024
           });
           if (subResp.data && typeof subResp.data === 'string' && subResp.data.includes('-->')) {
             localSubPath = path.join('/tmp', `sub_${Date.now()}_${Math.random().toString(36).slice(2)}.vtt`);
             fs.writeFileSync(localSubPath, subResp.data);
           }
+          subResp.dispose();
         } catch (sErr) {
           console.warn('Anime subtitle fetch warning for muxing:', sErr.message);
         }
@@ -1240,6 +1409,10 @@ app.get('/api/download/file', async (req, res) => {
       if (format === 'mp3') {
         ffmpegArgs = [
           '-loglevel', 'error',
+          '-allowed_extensions', 'ALL',
+          '-allowed_segment_extensions', 'ALL',
+          '-extension_picky', '0',
+          '-protocol_whitelist', 'http,tcp,crypto',
           '-i', proxyMasterUrl,
           '-vn',
           '-c:a', 'libmp3lame',
@@ -1250,6 +1423,10 @@ app.get('/api/download/file', async (req, res) => {
       } else {
         ffmpegArgs = [
           '-loglevel', 'error',
+          '-allowed_extensions', 'ALL',
+          '-allowed_segment_extensions', 'ALL',
+          '-extension_picky', '0',
+          '-protocol_whitelist', 'http,tcp,crypto',
           '-i', proxyMasterUrl
         ];
         if (localSubPath) {
@@ -1307,7 +1484,9 @@ app.get('/api/download/file', async (req, res) => {
         }
       };
 
-      req.on('close', cleanup);
+      res.once('close', () => {
+        if (!res.writableEnded) cleanup();
+      });
       ffmpeg.on('close', cleanup);
 
       return ffmpeg.stdout.pipe(res);
@@ -1317,6 +1496,62 @@ app.get('/api/download/file', async (req, res) => {
     if (!videoId && fileUrl) {
       const ytMatch = fileUrl.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
       if (ytMatch) videoId = ytMatch[1];
+    }
+
+    const streamType = typeof req.query.streamType === 'string' ? req.query.streamType.toLowerCase() : '';
+    const isHlsSource = streamType === 'hls' || /\.m3u8(?:$|[?#])/i.test(fileUrl);
+    if (!isAnime && isHlsSource) {
+      if (!fileUrl) return res.status(400).send('Missing HLS stream URL');
+      const referer = typeof req.query.referer === 'string' ? req.query.referer : '';
+      const proxyMasterUrl = `http://127.0.0.1:${PORT}/api/proxy/hls/master.m3u8?url=${encodeURIComponent(fileUrl)}&referer=${encodeURIComponent(referer)}`;
+      const ffmpegArgs = format === 'mp3'
+        ? [
+            '-loglevel', 'error',
+            '-allowed_extensions', 'ALL',
+            '-allowed_segment_extensions', 'ALL',
+            '-extension_picky', '0',
+            '-protocol_whitelist', 'http,tcp,crypto',
+            '-i', proxyMasterUrl,
+            '-vn',
+            '-c:a', 'libmp3lame',
+            '-b:a', '320k',
+            '-f', 'mp3',
+            'pipe:1'
+          ]
+        : [
+            '-loglevel', 'error',
+            '-allowed_extensions', 'ALL',
+            '-allowed_segment_extensions', 'ALL',
+            '-extension_picky', '0',
+            '-protocol_whitelist', 'http,tcp,crypto',
+            '-i', proxyMasterUrl,
+            '-map', '0:v:0',
+            '-map', '0:a:0?',
+            '-c:v', 'copy',
+            '-c:a', 'aac',
+            '-b:a', '192k',
+            '-ac', '2',
+            '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+            '-f', 'mp4',
+            'pipe:1'
+          ];
+      const ffmpeg = spawn('ffmpeg', ffmpegArgs);
+      ffmpeg.stderr.on('data', data => console.warn('[ffmpeg HLS download]', data.toString()));
+      ffmpeg.once('error', error => {
+        console.error('HLS download ffmpeg error:', error.message);
+        if (!res.headersSent) res.status(500).end();
+      });
+      ffmpeg.once('close', code => {
+        if (code !== 0 && !res.writableEnded && !res.headersSent) {
+          res.status(502).end('Unable to convert the HLS stream');
+        }
+      });
+      res.once('close', () => {
+        if (!res.writableEnded) {
+          try { ffmpeg.kill('SIGKILL'); } catch (_) {}
+        }
+      });
+      return ffmpeg.stdout.pipe(res);
     }
 
     if (videoId || type === 'youtube') {
@@ -1344,7 +1579,8 @@ app.get('/api/download/file', async (req, res) => {
           console.error('YouTube ffmpeg audio error:', err.message);
           if (!res.headersSent) res.status(500).end();
         });
-        req.on('close', () => {
+        res.once('close', () => {
+          if (res.writableEnded) return;
           try { audioStream.destroy(); } catch (_) {}
           try { ffmpeg.kill('SIGKILL'); } catch (_) {}
         });
@@ -1404,7 +1640,8 @@ app.get('/api/download/file', async (req, res) => {
           if (!res.headersSent) videoStream.pipe(res);
         });
 
-        req.on('close', () => {
+        res.once('close', () => {
+          if (res.writableEnded) return;
           try {
             videoStream.destroy();
             audioStream.destroy();
@@ -1437,14 +1674,16 @@ app.get('/api/download/file', async (req, res) => {
             try { ffmpeg.kill('SIGKILL'); } catch (_) {}
             if (!res.headersSent) res.status(500).end();
           });
-          req.on('close', () => {
+          res.once('close', () => {
+            if (res.writableEnded) return;
             try { progStream.destroy(); } catch (_) {}
             try { ffmpeg.kill('SIGKILL'); } catch (_) {}
           });
           progStream.pipe(ffmpeg.stdin);
           return ffmpeg.stdout.pipe(res);
         } else {
-          req.on('close', () => {
+          res.once('close', () => {
+            if (res.writableEnded) return;
             try { videoStream.destroy(); } catch (_) {}
           });
           return videoStream.pipe(res);
@@ -1454,27 +1693,7 @@ app.get('/api/download/file', async (req, res) => {
 
     // 3. Direct HTTP / HTTPS file streaming (MP4 / WebM / sample video)
     if (fileUrl && (fileUrl.startsWith('http://') || fileUrl.startsWith('https://'))) {
-      if (format === 'mp3') {
-        const ffmpeg = spawn('ffmpeg', [
-          '-loglevel', 'error',
-          '-i', fileUrl,
-          '-vn',
-          '-c:a', 'libmp3lame',
-          '-b:a', '320k',
-          '-f', 'mp3',
-          'pipe:1'
-        ]);
-        ffmpeg.on('error', (err) => {
-          if (!res.headersSent) res.status(500).end();
-        });
-        req.on('close', () => {
-          try { ffmpeg.kill('SIGKILL'); } catch (_) {}
-        });
-        return ffmpeg.stdout.pipe(res);
-      }
-      const response = await axios({
-        method: 'get',
-        url: fileUrl,
+      const upstream = await safeGet(fileUrl, {
         responseType: 'stream',
         timeout: 45000,
         headers: {
@@ -1482,10 +1701,55 @@ app.get('/api/download/file', async (req, res) => {
         }
       });
 
-      if (response.headers['content-length']) {
-        res.setHeader('Content-Length', response.headers['content-length']);
+      if (format === 'mp3') {
+        const ffmpeg = spawn('ffmpeg', [
+          '-loglevel', 'error',
+          '-i', 'pipe:0',
+          '-vn',
+          '-c:a', 'libmp3lame',
+          '-b:a', '320k',
+          '-f', 'mp3',
+          'pipe:1'
+        ]);
+        ffmpeg.stdin.on('error', () => {});
+        ffmpeg.on('error', err => {
+          upstream.data.destroy();
+          upstream.dispose();
+          if (!res.headersSent) res.status(500).end();
+          console.error('Direct MP3 conversion failed:', err.message);
+        });
+        upstream.data.once('error', err => {
+          try { ffmpeg.kill('SIGKILL'); } catch (_) {}
+          upstream.dispose();
+          console.error('Direct source stream failed:', err.message);
+        });
+        const cleanup = () => {
+          upstream.data.destroy();
+          upstream.dispose();
+          try { ffmpeg.kill('SIGKILL'); } catch (_) {}
+        };
+        res.once('close', () => {
+          if (!res.writableEnded) cleanup();
+        });
+        ffmpeg.once('close', () => upstream.dispose());
+        upstream.data.pipe(ffmpeg.stdin);
+        return ffmpeg.stdout.pipe(res);
       }
-      return response.data.pipe(res);
+
+      if (upstream.headers['content-length']) {
+        res.setHeader('Content-Length', upstream.headers['content-length']);
+      }
+      if (upstream.headers['content-type']) {
+        res.setHeader('Content-Type', upstream.headers['content-type']);
+      }
+      const cleanup = () => upstream.dispose();
+      upstream.data.once('close', cleanup);
+      upstream.data.once('error', cleanup);
+      res.once('close', () => {
+        if (!res.writableEnded) upstream.data.destroy();
+        cleanup();
+      });
+      return upstream.data.pipe(res);
     }
 
     res.status(400).send('No valid stream source to download');

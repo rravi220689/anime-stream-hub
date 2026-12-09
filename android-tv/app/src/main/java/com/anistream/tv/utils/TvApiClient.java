@@ -256,8 +256,13 @@ public class TvApiClient {
             item.totalEpisodes = obj.has("episodes") && !obj.get("episodes").isJsonNull() ? obj.get("episodes").getAsInt() : 24;
             item.description = obj.has("description") && !obj.get("description").isJsonNull() ? obj.get("description").getAsString() : "";
             item.type = obj.has("type") ? obj.get("type").getAsString() : "anime";
-            item.streamType = "embed";
-            item.videoUrl = "https://animeembed.com/embed/ani/" + item.id + "/1?accent=6366f1";
+            item.streamType = obj.has("streamType") && !obj.get("streamType").isJsonNull()
+                    ? obj.get("streamType").getAsString() : "embed";
+            item.videoUrl = obj.has("videoUrl") && !obj.get("videoUrl").isJsonNull()
+                    ? obj.get("videoUrl").getAsString()
+                    : "https://animeembed.com/embed/ani/" + item.id + "/1?accent=6366f1";
+            item.mimeType = obj.has("mimeType") && !obj.get("mimeType").isJsonNull()
+                    ? obj.get("mimeType").getAsString() : null;
 
             return item;
         } catch (Exception e) {
@@ -267,6 +272,8 @@ public class TvApiClient {
 
     public static class StreamInfo {
         public String streamUrl;
+        public String streamType;
+        public String mimeType;
         public String subtitleUrl;
     }
 
@@ -296,6 +303,10 @@ public class TvApiClient {
                     if (root.has("streamUrl") && !root.get("streamUrl").isJsonNull()) {
                         StreamInfo info = new StreamInfo();
                         info.streamUrl = root.get("streamUrl").getAsString();
+                        info.streamType = root.has("streamType") && !root.get("streamType").isJsonNull()
+                                ? root.get("streamType").getAsString() : "";
+                        info.mimeType = root.has("mimeType") && !root.get("mimeType").isJsonNull()
+                                ? root.get("mimeType").getAsString() : "";
                         if (root.has("subtitleUrl") && !root.get("subtitleUrl").isJsonNull()) {
                             info.subtitleUrl = root.get("subtitleUrl").getAsString();
                         }

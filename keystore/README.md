@@ -1,23 +1,12 @@
-# 🔐 AniStream Release Keystore
+# AniStream Release Signing
 
-This directory contains the production release keystore used to sign the Android Mobile and Android TV applications.
+Release keystores are intentionally kept out of source control. Obtain the existing production keystore through the project's secure credential storage; do not generate a replacement unless you have planned an app-signing key migration.
 
-### Keystore Details:
-* **Keystore File**: `anistream-release.jks`
-* **Key Alias**: `anistream`
-* **Keystore Password**: `anistream_release_pass`
-* **Key Password**: `anistream_release_pass`
-* **Algorithm**: RSA 2048-bit (SHA384withRSA)
-* **Validity**: 10,000 days (Valid until year 2054)
+Set the following environment variables (or equivalent Gradle project properties) before building a signed release:
 
-### Building Signed Release APKs:
-```bash
-# Mobile:
-cd android-app
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./gradlew assembleRelease
+* `ANISTREAM_STORE_FILE` — absolute path to the keystore
+* `ANISTREAM_STORE_PASSWORD`
+* `ANISTREAM_KEY_ALIAS`
+* `ANISTREAM_KEY_PASSWORD`
 
-# TV:
-cd android-tv
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./gradlew assembleRelease
-```
-Output APKs will be signed with both v1 (JAR signing) and v2 (APK Signature Scheme v2).
+Without all four values, Gradle builds an unsigned release APK. Store secrets in a password manager or CI secret store, never in this repository.

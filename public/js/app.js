@@ -17,6 +17,7 @@ class AnimeStreamApp {
     this.loadTimeout = null;
     this.hls = null;
     this.streamRequestId = 0;
+    this.failedPlaybackServers = new Set();
     this.isCinemaMode = false;
 
     // Pagination State
@@ -437,13 +438,24 @@ class AnimeStreamApp {
 
   // 1. Play Anime Series or Movie
   async playAnime(id, episodeNumber = 1) {
+    const requestId = ++this.streamRequestId;
     this.showPlayerLoading(true);
     this.playerSection.classList.remove('hidden');
     this.scrollToPlayer();
+    this.embedIframe.onload = null;
+    this.embedIframe.src = '';
+    this.nativeVideo.pause();
+    this.nativeVideo.removeAttribute('src');
+    this.nativeVideo.load();
+    if (this.hls) {
+      this.hls.destroy();
+      this.hls = null;
+    }
 
     try {
       const res = await fetch(`/api/anime/details/${id}`);
       const json = await res.json();
+      if (requestId !== this.streamRequestId) return;
       if (!json.success || !json.data) throw new Error('Details not available');
 
       const anime = json.data;
@@ -459,6 +471,7 @@ class AnimeStreamApp {
         genres: anime.genres || [],
         externalMirrors: anime.externalMirrors || null
       };
+      this.failedPlaybackServers.clear();
 
       this.currentEpisode = Math.max(1, Math.min(episodeNumber, totalEpisodes));
       this.currentServerIndex = 0;
@@ -468,6 +481,7 @@ class AnimeStreamApp {
       this.loadStreamForCurrentEpisode();
       this.saveHistory();
     } catch (err) {
+      if (requestId !== this.streamRequestId) return;
       console.error('Play anime failed:', err);
       this.showToast('Could not load anime stream. Try another server or link.', 'alert-triangle');
       this.showPlayerLoading(false);
@@ -513,6 +527,7 @@ class AnimeStreamApp {
 
   // 3. Play YouTube Video directly on site
   playYouTubeVideo(item) {
+    ++this.streamRequestId;
     const videoId = item.id;
     this.currentItem = {
       type: 'youtube',
@@ -703,16 +718,42 @@ class AnimeStreamApp {
         throw new Error(result.message || 'Stream resolution failed');
       }
       if (requestId !== this.streamRequestId) return;
-      this.playHlsStream(result.streamUrl, result.subtitleUrl, requestId);
+      if (result.streamType === 'direct') {
+        this.playNativeVideo(result.streamUrl, requestId);
+      } else {
+        this.playHlsStream(result.streamUrl, result.subtitleUrl, requestId);
+      }
     } catch (error) {
       if (requestId !== this.streamRequestId) return;
       console.error('Anime stream resolution failed:', error);
-      this.showPlayerLoading(false);
-      this.showToast('Could not resolve this stream. Try another server.', 'alert-triangle');
+      this.handleStreamFailure(error, requestId);
     }
   }
 
-  playHlsStream(streamUrl, subtitleUrl, requestId) {
+  handleStreamFailure(error, requestId) {
+    if (requestId !== this.streamRequestId) return;
+    const failedKey = `${this.currentEpisode}:${this.currentServerIndex}`;
+    this.failedPlaybackServers.add(failedKey);
+    const servers = this.currentItem?.episodesList?.[this.currentEpisode - 1]?.servers || [];
+    const fallbackIndex = servers.findIndex((server, index) =>
+      index !== this.currentServerIndex &&
+      server.type === 'embed' &&
+      !this.failedPlaybackServers.has(`${this.currentEpisode}:${index}`)
+    );
+
+    if (fallbackIndex >= 0) {
+      this.showToast('Native stream failed; trying the embed player…', 'refresh-cw');
+      this.currentServerIndex = fallbackIndex;
+      this.loadStreamForCurrentEpisode();
+      return;
+    }
+
+    this.showPlayerLoading(false);
+    console.error('Playback failed:', error);
+    this.showToast('Could not play this video. Try another server or open it externally.', 'alert-triangle');
+  }
+
+  playHlsStream(streamUrl, subtitleUrl, requestId, allowDirectFallback = true) {
     if (this.hls) {
       this.hls.destroy();
       this.hls = null;
@@ -738,36 +779,70 @@ class AnimeStreamApp {
     const onReady = () => {
       if (requestId !== this.streamRequestId) return;
       this.showPlayerLoading(false);
-      this.nativeVideo.play().catch(() => {});
+      this.nativeVideo.play().catch(() => {
+        this.showToast('Stream is ready. Press Play to start.', 'play');
+      });
     };
     const onError = error => {
-      if (requestId !== this.streamRequestId) return;
-      console.error('Anime HLS playback failed:', error);
-      this.showPlayerLoading(false);
-      this.showToast('This stream could not be played. Try another server.', 'alert-triangle');
+      this.handleStreamFailure(error, requestId);
     };
 
+    const originalUrl = new URL(streamUrl, window.location.origin).href;
+    const playbackUrl = allowDirectFallback ? this.getHlsProxyUrl(originalUrl) : originalUrl;
+    const alreadyProxied = new URL(originalUrl).origin === window.location.origin &&
+      new URL(originalUrl).pathname.startsWith('/api/proxy/hls/');
+    const retryWithoutProxy = () => {
+      if (!allowDirectFallback || alreadyProxied || playbackUrl === originalUrl) return false;
+      this.showToast('Proxy could not reach the host; trying the source directly…', 'refresh-cw');
+      this.playHlsStream(originalUrl, subtitleUrl, requestId, false);
+      return true;
+    };
     if (window.Hls?.isSupported()) {
-      const hls = new window.Hls({ enableWorker: true });
+      const hls = new window.Hls({
+        enableWorker: true,
+        manifestLoadingTimeOut: 15000,
+        manifestLoadingMaxRetry: 3,
+        manifestLoadingRetryDelay: 1000,
+        levelLoadingTimeOut: 15000,
+        fragLoadingTimeOut: 30000,
+        fragLoadingMaxRetry: 4,
+        fragLoadingRetryDelay: 1000,
+        xhrSetup: xhr => { xhr.withCredentials = false; }
+      });
       this.hls = hls;
       hls.on(window.Hls.Events.MANIFEST_PARSED, onReady);
       hls.on(window.Hls.Events.ERROR, (event, data) => {
         if (data.fatal) {
           hls.destroy();
           if (this.hls === hls) this.hls = null;
+          if (retryWithoutProxy()) return;
           onError(data);
         }
       });
-      hls.loadSource(streamUrl);
+      hls.loadSource(playbackUrl);
       hls.attachMedia(this.nativeVideo);
-    } else if (this.nativeVideo.canPlayType('application/vnd.apple.mpegurl')) {
-      this.nativeVideo.src = streamUrl;
+    } else if (this.nativeVideo.canPlayType('application/vnd.apple.mpegurl') ||
+               this.nativeVideo.canPlayType('application/x-mpegURL')) {
+      this.nativeVideo.src = playbackUrl;
       this.nativeVideo.onloadedmetadata = onReady;
-      this.nativeVideo.onerror = () => onError(this.nativeVideo.error);
+      this.nativeVideo.onerror = () => {
+        if (!retryWithoutProxy()) onError(this.nativeVideo.error || new Error('Native HLS playback failed'));
+      };
     } else {
       onError(new Error('HLS playback is not supported by this browser'));
     }
 
+  }
+
+  getHlsProxyUrl(streamUrl) {
+    const parsed = new URL(streamUrl, window.location.origin);
+    if (parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/proxy/hls/')) {
+      return parsed.href;
+    }
+    const proxyUrl = new URL('/api/proxy/hls/master.m3u8', window.location.origin);
+    proxyUrl.searchParams.set('url', parsed.href);
+    proxyUrl.searchParams.set('referer', window.location.origin + '/');
+    return proxyUrl.href;
   }
 
   playNativeVideo(videoUrl, requestId) {
@@ -782,18 +857,43 @@ class AnimeStreamApp {
     this.nativeVideo.removeAttribute('src');
     this.nativeVideo.querySelectorAll('track').forEach(track => track.remove());
     this.nativeVideo.load();
-    this.nativeVideo.src = videoUrl;
-    this.nativeVideo.onloadeddata = () => {
+    const originalUrl = new URL(videoUrl, window.location.origin).href;
+    const parsedOriginal = new URL(originalUrl);
+    const alreadyProxied = parsedOriginal.origin === window.location.origin &&
+      parsedOriginal.pathname.startsWith('/api/proxy/hls/');
+    const playbackUrl = this.getMediaProxyUrl(originalUrl);
+    let triedDirectSource = alreadyProxied || playbackUrl === originalUrl;
+    this.nativeVideo.oncanplay = () => {
       if (requestId !== this.streamRequestId) return;
       this.showPlayerLoading(false);
-      this.nativeVideo.play().catch(() => {});
+      this.nativeVideo.play().catch(() => {
+        this.showToast('Video is ready. Press Play to start.', 'play');
+      });
     };
     this.nativeVideo.onerror = () => {
       if (requestId !== this.streamRequestId) return;
-      console.error('Video playback failed:', this.nativeVideo.error);
-      this.showPlayerLoading(false);
-      this.showToast('This video could not be played. Try another server or link.', 'alert-triangle');
+      if (!triedDirectSource) {
+        triedDirectSource = true;
+        this.showToast('Proxy could not reach the host; trying the source directly…', 'refresh-cw');
+        this.nativeVideo.src = originalUrl;
+        this.nativeVideo.load();
+        return;
+      }
+      this.handleStreamFailure(this.nativeVideo.error || new Error('Video could not be decoded'), requestId);
     };
+    this.nativeVideo.src = playbackUrl;
+    this.nativeVideo.load();
+  }
+
+  getMediaProxyUrl(mediaUrl) {
+    const parsed = new URL(mediaUrl, window.location.origin);
+    if (parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/proxy/hls/')) {
+      return parsed.href;
+    }
+    const proxyUrl = new URL('/api/proxy/hls/resource', window.location.origin);
+    proxyUrl.searchParams.set('url', parsed.href);
+    proxyUrl.searchParams.set('referer', window.location.origin + '/');
+    return proxyUrl.href;
   }
 
   // Render Episode Grid for Anime
@@ -869,6 +969,7 @@ class AnimeStreamApp {
   }
 
   closePlayer() {
+    ++this.streamRequestId;
     if (this.hls) {
       this.hls.destroy();
       this.hls = null;
@@ -912,6 +1013,16 @@ class AnimeStreamApp {
       return;
     }
 
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(input);
+      if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Unsupported URL protocol');
+    } catch (_) {
+      this.showToast('Enter a valid HTTP or HTTPS video URL', 'alert-circle');
+      return;
+    }
+
+    ++this.streamRequestId;
     this.closePasteModal();
 
     // Check if YouTube
@@ -929,8 +1040,8 @@ class AnimeStreamApp {
     }
 
     // Direct MP4 or M3U8
-    if (input.endsWith('.mp4') || input.includes('.mp4?') || input.endsWith('.webm') || input.endsWith('.m3u8')) {
-      const isHls = input.includes('.m3u8');
+    if (/\.(mp4|webm|m3u8)$/i.test(parsedUrl.pathname)) {
+      const isHls = /\.m3u8$/i.test(parsedUrl.pathname);
       this.playDirectVideo({
         id: 'direct-' + Date.now(),
         title: isHls ? 'Direct HLS Anime Stream' : 'Direct MP4 Video Stream',
@@ -1024,6 +1135,8 @@ class AnimeStreamApp {
         title: title + (isAnime ? ` Ep ${this.currentEpisode}` : ''),
         duration: cleanDuration,
         type: item.type,
+        streamType: item.streamType || '',
+        referer: window.location.origin + '/',
         id: item.id || '',
         episode: isAnime ? this.currentEpisode : 1
       });
@@ -1036,6 +1149,7 @@ class AnimeStreamApp {
       }
 
       this.downloadFormatsCache = data.formats;
+      this.updateDownloadFilters(data.formats);
       this.renderDownloadOptions(data.formats);
 
       // Render Dedicated Mirrors
@@ -1124,6 +1238,8 @@ class AnimeStreamApp {
       p.set('type', this.currentItem?.type || 'video');
       if (this.currentItem?.id) p.set('id', this.currentItem.id);
       if (this.currentItem?.videoUrl) p.set('url', this.currentItem.videoUrl);
+      if (this.currentItem?.streamType) p.set('streamType', this.currentItem.streamType);
+      p.set('referer', window.location.origin + '/');
       return `/api/download/file?${p.toString()}`;
     };
 
@@ -1196,7 +1312,21 @@ class AnimeStreamApp {
     ];
 
     this.downloadFormatsCache = fallbackFormats;
+    this.updateDownloadFilters(fallbackFormats);
     this.renderDownloadOptions(fallbackFormats);
+  }
+
+  updateDownloadFilters(formats) {
+    document.querySelectorAll('.dl-chip').forEach(chip => {
+      const filter = chip.getAttribute('data-filter');
+      const hasMatch = filter === 'all' || formats.some(option =>
+        String(option.quality || '').toLowerCase().includes(filter) ||
+        option.badgeType === filter ||
+        option.format === filter
+      );
+      if (filter === 'all') chip.textContent = `All (${formats.length})`;
+      chip.classList.toggle('hidden', !hasMatch);
+    });
   }
 
   // Filter Download Formats by Chip
@@ -1221,18 +1351,8 @@ class AnimeStreamApp {
       return;
     }
 
-    // Trigger genuine browser download directly to the Downloads folder
-    // Using a hidden iframe with attachment headers avoids page redirection and never plays video in a new tab!
-    let dlIframe = document.getElementById('dl-hidden-iframe');
-    if (!dlIframe) {
-      dlIframe = document.createElement('iframe');
-      dlIframe.id = 'dl-hidden-iframe';
-      dlIframe.style.display = 'none';
-      document.body.appendChild(dlIframe);
-    }
-    dlIframe.src = url;
-
-    // Direct browser anchor fallback
+    // Use one same-origin request only; the previous iframe + anchor combination
+    // started two full conversions/downloads for every click.
     const a = document.createElement('a');
     a.href = url;
     a.setAttribute('download', filename);

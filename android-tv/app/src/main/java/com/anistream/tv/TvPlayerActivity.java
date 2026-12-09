@@ -261,7 +261,10 @@ public class TvPlayerActivity extends AppCompatActivity {
         if ("direct".equals(item.type) && item.videoUrl != null && !item.videoUrl.isEmpty()) {
             tvPlayerWebView.setVisibility(View.GONE);
             tvExoPlayer.setVisibility(View.VISIBLE);
-            MediaItem mediaItem = MediaItem.fromUri(Uri.parse(item.videoUrl));
+            MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(item.videoUrl));
+            String mimeType = getPlayableMimeType(item.streamType, item.mimeType, item.videoUrl);
+            if (mimeType != null) builder.setMimeType(mimeType);
+            MediaItem mediaItem = builder.build();
             exoPlayer.setMediaItem(mediaItem);
             exoPlayer.prepare();
             exoPlayer.play();
@@ -280,6 +283,9 @@ public class TvPlayerActivity extends AppCompatActivity {
 
                             MediaItem.Builder mediaItemBuilder = new MediaItem.Builder()
                                     .setUri(Uri.parse(fullUrl));
+                            String mimeType = getPlayableMimeType(
+                                    streamInfo.streamType, streamInfo.mimeType, fullUrl);
+                            if (mimeType != null) mediaItemBuilder.setMimeType(mimeType);
 
                             if (streamInfo.subtitleUrl != null && !streamInfo.subtitleUrl.isEmpty()) {
                                 String fullSubUrl = streamInfo.subtitleUrl.startsWith("http")
@@ -325,10 +331,20 @@ public class TvPlayerActivity extends AppCompatActivity {
         String embedUrl;
         if ("youtube".equals(item.type)) {
             embedUrl = "https://www.youtube-nocookie.com/embed/" + item.id + "?autoplay=1&enablejsapi=1";
+        } else if ("direct".equals(item.type)) {
+            embedUrl = item.videoUrl != null ? item.videoUrl : "";
         } else {
             embedUrl = "https://animeembed.com/embed/ani/" + item.id + "/" + currentEpisode + "?accent=00F0FF";
         }
-        tvPlayerWebView.loadUrl(embedUrl);
+        if (!embedUrl.isEmpty()) tvPlayerWebView.loadUrl(embedUrl);
+    }
+
+    private String getPlayableMimeType(String streamType, String mimeType, String url) {
+        if (mimeType != null && !mimeType.isEmpty()) return mimeType;
+        if ("hls".equalsIgnoreCase(streamType) || (url != null && url.toLowerCase().contains(".m3u8"))) {
+            return MimeTypes.APPLICATION_M3U8;
+        }
+        return null;
     }
 
     private void togglePlayPause() {

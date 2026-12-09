@@ -417,9 +417,14 @@ public class PlayerActivity extends AppCompatActivity {
             @Override
             public void onPlayerError(PlaybackException error) {
                 // Fallback to WebView if ExoPlayer fails to stream directly
-                String fallbackUrl = "anime".equals(item.type)
-                        ? "https://animeembed.com/embed/ani/" + item.id + "/" + currentEpisode + "?accent=6366f1"
-                        : (item.videoUrl != null ? item.videoUrl : "");
+                String fallbackUrl;
+                if ("anime".equals(item.type)) {
+                    fallbackUrl = "https://animeembed.com/embed/ani/" + item.id + "/" + currentEpisode + "?accent=6366f1";
+                } else if ("youtube".equals(item.type)) {
+                    fallbackUrl = "https://www.youtube-nocookie.com/embed/" + item.id + "?autoplay=1&enablejsapi=1";
+                } else {
+                    fallbackUrl = item.videoUrl != null ? item.videoUrl : "";
+                }
                 fallbackToWebView(fallbackUrl);
             }
         });
@@ -514,7 +519,10 @@ public class PlayerActivity extends AppCompatActivity {
         if ("direct".equals(item.type) && item.videoUrl != null && !item.videoUrl.isEmpty()) {
             playerWebView.setVisibility(View.GONE);
             exoPlayerView.setVisibility(View.VISIBLE);
-            MediaItem mediaItem = MediaItem.fromUri(Uri.parse(item.videoUrl));
+            MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(item.videoUrl));
+            String mimeType = getPlayableMimeType(item.streamType, item.mimeType, item.videoUrl);
+            if (mimeType != null) builder.setMimeType(mimeType);
+            MediaItem mediaItem = builder.build();
             exoPlayer.setMediaItem(mediaItem);
             exoPlayer.prepare();
             exoPlayer.play();
@@ -534,6 +542,9 @@ public class PlayerActivity extends AppCompatActivity {
 
                             MediaItem.Builder mediaItemBuilder = new MediaItem.Builder()
                                     .setUri(Uri.parse(fullUrl));
+                            String mimeType = getPlayableMimeType(
+                                    streamInfo.streamType, streamInfo.mimeType, fullUrl);
+                            if (mimeType != null) mediaItemBuilder.setMimeType(mimeType);
 
                             if (streamInfo.subtitleUrl != null && !streamInfo.subtitleUrl.isEmpty()) {
                                 String fullSubUrl = streamInfo.subtitleUrl.startsWith("http")
@@ -583,6 +594,14 @@ public class PlayerActivity extends AppCompatActivity {
         exoPlayerView.setVisibility(View.GONE);
         playerWebView.setVisibility(View.VISIBLE);
         playerWebView.loadUrl(url);
+    }
+
+    private String getPlayableMimeType(String streamType, String mimeType, String url) {
+        if (mimeType != null && !mimeType.isEmpty()) return mimeType;
+        if ("hls".equalsIgnoreCase(streamType) || (url != null && url.toLowerCase().contains(".m3u8"))) {
+            return MimeTypes.APPLICATION_M3U8;
+        }
+        return null;
     }
 
     private void openDownloadModal() {
