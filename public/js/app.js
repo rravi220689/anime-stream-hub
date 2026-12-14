@@ -17,6 +17,7 @@ class AnimeStreamApp {
     this.loadTimeout = null;
     this.hls = null;
     this.streamRequestId = 0;
+    this.streamResolveController = null;
     this.failedPlaybackServers = new Set();
     this.isCinemaMode = false;
     this.youtubeApiPromise = null;
@@ -444,8 +445,15 @@ class AnimeStreamApp {
   // Video Player System
   // -------------------------------------------------------------
 
+  cancelStreamResolution() {
+    const controller = this.streamResolveController;
+    this.streamResolveController = null;
+    if (controller) controller.abort();
+  }
+
   // 1. Play Anime Series or Movie
   async playAnime(id, episodeNumber = 1) {
+    this.cancelStreamResolution();
     const requestId = ++this.streamRequestId;
     this.stopOfficialPlaylistPlayer();
     this.hideOfficialExternalWatch();
@@ -500,6 +508,7 @@ class AnimeStreamApp {
 
   // 2. Play Direct MP4 / M3U8 Stream
   playDirectVideo(item) {
+    this.cancelStreamResolution();
     const requestId = ++this.streamRequestId;
     this.stopOfficialPlaylistPlayer();
     this.hideOfficialExternalWatch();
@@ -539,6 +548,7 @@ class AnimeStreamApp {
 
   // 3. Play YouTube Video directly on site
   playYouTubeVideo(item) {
+    this.cancelStreamResolution();
     ++this.streamRequestId;
     this.stopOfficialPlaylistPlayer();
     this.hideOfficialExternalWatch();
@@ -585,7 +595,7 @@ class AnimeStreamApp {
   renderExternalMirrors() {
     if (!this.externalMirrorsRow || !this.externalMirrorsList) return;
     const mirrors = this.currentItem?.externalMirrors;
-    if (!mirrors || (!mirrors.justwatch && !mirrors.tubi && !mirrors.pluto && !mirrors.tms && !mirrors.tencent)) {
+    if (!mirrors || !Object.values(mirrors).some(Boolean)) {
       this.externalMirrorsRow.classList.add('hidden');
       return;
     }
@@ -597,6 +607,10 @@ class AnimeStreamApp {
       ${mirrors.pluto ? `<a href="${mirrors.pluto}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> Pluto TV Anime</a>` : ''}
       ${mirrors.tencent ? `<a href="${mirrors.tencent}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn">Search Tencent Video</a>` : ''}
       ${mirrors.tms ? `<a href="${mirrors.tms}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> TMS Official Episodes</a>` : ''}
+      ${mirrors.museIndia ? `<a href="${mirrors.museIndia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Muse India</a>` : ''}
+      ${mirrors.aniOneIndia ? `<a href="${mirrors.aniOneIndia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Ani-One India</a>` : ''}
+      ${mirrors.museAsia ? `<a href="${mirrors.museAsia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Muse Asia</a>` : ''}
+      ${mirrors.aniOneAsia ? `<a href="${mirrors.aniOneAsia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Ani-One Asia</a>` : ''}
     `;
     this.renderIcons();
   }
@@ -798,6 +812,7 @@ class AnimeStreamApp {
     if (!this.currentItem || !this.currentItem.episodesList) return;
 
     const requestId = ++this.streamRequestId;
+    this.cancelStreamResolution();
     if (this.loadTimeout) clearTimeout(this.loadTimeout);
     this.embedIframe.onload = null;
     this.hideOfficialExternalWatch();
@@ -916,8 +931,11 @@ class AnimeStreamApp {
     this.nativeVideo.load();
     this.showPlayerLoading(true);
 
+    const controller = new AbortController();
+    this.streamResolveController = controller;
+    const resolveTimeout = setTimeout(() => controller.abort(), 20000);
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: controller.signal });
       const result = await response.json();
       if (!response.ok || !result.success || !result.streamUrl) {
         throw new Error(result.error || result.message || 'Stream resolution failed');
@@ -930,8 +948,16 @@ class AnimeStreamApp {
       }
     } catch (error) {
       if (requestId !== this.streamRequestId) return;
+      if (error.name === 'AbortError') {
+        error = new Error('Stream resolution timed out after 20 seconds');
+      }
       console.error('Anime stream resolution failed:', error);
       this.handleStreamFailure(error, requestId);
+    } finally {
+      clearTimeout(resolveTimeout);
+      if (this.streamResolveController === controller) {
+        this.streamResolveController = null;
+      }
     }
   }
 
@@ -1011,13 +1037,16 @@ class AnimeStreamApp {
     if (window.Hls?.isSupported()) {
       const hls = new window.Hls({
         enableWorker: true,
-        manifestLoadingTimeOut: 15000,
-        manifestLoadingMaxRetry: 3,
-        manifestLoadingRetryDelay: 1000,
-        levelLoadingTimeOut: 15000,
-        fragLoadingTimeOut: 30000,
-        fragLoadingMaxRetry: 4,
-        fragLoadingRetryDelay: 1000,
+        startFragPrefetch: true,
+        capLevelToPlayerSize: true,
+        maxBufferLength: 20,
+        manifestLoadingTimeOut: 10000,
+        manifestLoadingMaxRetry: 2,
+        manifestLoadingRetryDelay: 750,
+        levelLoadingTimeOut: 12000,
+        fragLoadingTimeOut: 20000,
+        fragLoadingMaxRetry: 2,
+        fragLoadingRetryDelay: 750,
         xhrSetup: xhr => { xhr.withCredentials = false; }
       });
       this.hls = hls;
@@ -1052,7 +1081,6 @@ class AnimeStreamApp {
     }
     const proxyUrl = new URL('/api/proxy/hls/master.m3u8', window.location.origin);
     proxyUrl.searchParams.set('url', parsed.href);
-    proxyUrl.searchParams.set('referer', window.location.origin + '/');
     return proxyUrl.href;
   }
 
@@ -1103,7 +1131,6 @@ class AnimeStreamApp {
     }
     const proxyUrl = new URL('/api/proxy/hls/resource', window.location.origin);
     proxyUrl.searchParams.set('url', parsed.href);
-    proxyUrl.searchParams.set('referer', window.location.origin + '/');
     return proxyUrl.href;
   }
 
@@ -1181,6 +1208,7 @@ class AnimeStreamApp {
 
   closePlayer() {
     ++this.streamRequestId;
+    this.cancelStreamResolution();
     this.stopOfficialPlaylistPlayer();
     this.hideOfficialExternalWatch();
     if (this.hls) {
@@ -1267,7 +1295,7 @@ class AnimeStreamApp {
       return;
     }
 
-    // Generic Web Embed (e.g. Gogoanime, Animepahe, VidSrc embed link)
+    // Generic web embed for services that permit embedding.
     this.stopOfficialPlaylistPlayer();
     this.hideOfficialExternalWatch();
     this.currentItem = {
