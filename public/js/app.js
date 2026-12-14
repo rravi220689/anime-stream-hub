@@ -968,7 +968,7 @@ class AnimeStreamApp {
     const servers = this.currentItem?.episodesList?.[this.currentEpisode - 1]?.servers || [];
     const fallbackIndex = servers.findIndex((server, index) =>
       index !== this.currentServerIndex &&
-      ['resolved-hls', 'hls', 'direct', 'official-youtube-playlist', 'official-external'].includes(server.type) &&
+      ['official-youtube-playlist', 'official-external', 'youtube', 'hls', 'direct', 'resolved-hls'].includes(server.type) &&
       !this.failedPlaybackServers.has(`${this.currentEpisode}:${index}`)
     );
 

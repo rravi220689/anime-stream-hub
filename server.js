@@ -526,6 +526,16 @@ app.get('/api/anime/details/:id', async (req, res) => {
     const officialPlaylist = findOfficialPlaylist(anime);
     const cleanSlug = encodeURIComponent(mainTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''));
 
+    // Official, ad-supported services and a legal availability guide.
+    // These open the provider's own player; they are not proxied or downloaded.
+    const externalMirrors = {
+      justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(mainTitle)}`,
+      tubi: 'https://tubitv.com/category/anime',
+      pluto: 'https://pluto.tv/us/shows/category/anime/',
+      tms: TMS_CHANNEL_URL,
+      ...getOfficialCatalogLinks(anime)
+    };
+
     for (let i = 1; i <= episodeCount; i++) {
       // Find matching streaming episode if available
       const streamEp = anime.streamingEpisodes?.[i - 1];
@@ -552,19 +562,21 @@ app.get('/api/anime/details/:id', async (req, res) => {
         });
       }
 
-      servers.push({
-        name: 'In-Site HLS Player',
-        type: 'resolved-hls',
-        url: `/api/anime/stream?id=${anime.id}&episode=${i}`
-      });
-
-      // Keep the trailer available, but never use it as an episode fallback.
       if (anime.trailer && anime.trailer.site === 'youtube') {
         servers.push({
           name: 'Official Trailer (YouTube HD)',
           type: 'youtube',
           url: `https://www.youtube-nocookie.com/embed/${anime.trailer.id}?autoplay=1&enablejsapi=1`,
           youtubeId: anime.trailer.id
+        });
+      }
+
+      if (!officialPlaylist && !officialWatchLink) {
+        servers.push({
+          name: 'Official Watch Guide (JustWatch)',
+          type: 'official-external',
+          site: 'JustWatch',
+          url: externalMirrors.justwatch
         });
       }
 
@@ -575,16 +587,6 @@ app.get('/api/anime/details/:id', async (req, res) => {
         servers
       });
     }
-
-    // Official, ad-supported services and a legal availability guide.
-    // These open the provider's own player; they are not proxied or downloaded.
-    const externalMirrors = {
-      justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(mainTitle)}`,
-      tubi: 'https://tubitv.com/category/anime',
-      pluto: 'https://pluto.tv/us/shows/category/anime/',
-      tms: TMS_CHANNEL_URL,
-      ...getOfficialCatalogLinks(anime)
-    };
 
     res.json({
       success: true,
