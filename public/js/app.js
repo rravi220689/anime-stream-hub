@@ -739,13 +739,20 @@ class AnimeStreamApp {
     return this.youtubeApiPromise;
   }
 
+  getOfficialPlaylistElement() {
+    const el = document.getElementById('officialPlaylistPlayer');
+    if (el) this.officialPlaylistPlayer = el;
+    return this.officialPlaylistPlayer;
+  }
+
   ensureOfficialPlaylistPlayer() {
     if (this.youtubePlaylistPromise) return this.youtubePlaylistPromise;
     if (this.youtubePlaylistPlayer) return Promise.resolve(this.youtubePlaylistPlayer);
 
     this.youtubePlaylistPromise = this.loadYouTubeIframeApi().then(YT => new Promise((resolve, reject) => {
       try {
-        this.youtubePlaylistPlayer = new YT.Player(this.officialPlaylistPlayer.id, {
+        const container = this.getOfficialPlaylistElement();
+        this.youtubePlaylistPlayer = new YT.Player(container.id, {
           width: '100%',
           height: '100%',
           playerVars: {
@@ -758,6 +765,8 @@ class AnimeStreamApp {
           events: {
             onReady: event => {
               this.youtubePlaylistPlayer = event.target;
+              const iframe = event.target.getIframe?.() || document.getElementById('officialPlaylistPlayer');
+              if (iframe) this.officialPlaylistPlayer = iframe;
               resolve(event.target);
             },
             onStateChange: event => {
@@ -790,11 +799,12 @@ class AnimeStreamApp {
     if (this.youtubePlaylistPlayer) {
       try {
         this.youtubePlaylistPlayer.stopVideo();
+        this.youtubePlaylistPlayer.getIframe?.()?.classList.add('hidden');
       } catch (error) {
         console.warn('Could not stop official YouTube playlist:', error);
       }
     }
-    this.officialPlaylistPlayer?.classList.add('hidden');
+    this.getOfficialPlaylistElement()?.classList.add('hidden');
   }
 
   hideOfficialExternalWatch() {
@@ -827,12 +837,13 @@ class AnimeStreamApp {
     this.youtubePlaylistRequestId = requestId;
     this.embedIframe.classList.add('hidden');
     this.embedIframe.src = '';
-    this.officialPlaylistPlayer.classList.remove('hidden');
+    this.getOfficialPlaylistElement()?.classList.remove('hidden');
     this.showPlayerLoading(true);
 
     try {
       const player = await this.ensureOfficialPlaylistPlayer();
       if (requestId !== this.streamRequestId) return;
+      this.getOfficialPlaylistElement()?.classList.remove('hidden');
       if (!server.playlistOptions ||
           server.playlistOptions.list !== server.playlistId ||
           !Number.isInteger(server.playlistOptions.index) ||
@@ -1152,7 +1163,9 @@ class AnimeStreamApp {
       this.hls.destroy();
       this.hls = null;
     }
+    if (this.loadTimeout) clearTimeout(this.loadTimeout);
     this.nativeVideo.pause();
+    this.nativeVideo.oncanplay = null;
     this.nativeVideo.onloadeddata = null;
     this.nativeVideo.onloadedmetadata = null;
     this.nativeVideo.onerror = null;
@@ -1163,10 +1176,19 @@ class AnimeStreamApp {
     const parsedOriginal = new URL(originalUrl);
     const alreadyProxied = parsedOriginal.origin === window.location.origin &&
       parsedOriginal.pathname.startsWith('/api/proxy/hls/');
-    const playbackUrl = this.getMediaProxyUrl(originalUrl);
-    let triedDirectSource = alreadyProxied || playbackUrl === originalUrl;
+    const proxyUrl = alreadyProxied ? originalUrl : this.getMediaProxyUrl(originalUrl);
+    let triedProxyFallback = alreadyProxied || proxyUrl === originalUrl;
+    const fallbackToProxy = () => {
+      if (requestId !== this.streamRequestId || triedProxyFallback) return false;
+      triedProxyFallback = true;
+      this.showToast('Direct stream blocked or slow; trying media proxy…', 'refresh-cw');
+      this.nativeVideo.src = proxyUrl;
+      this.nativeVideo.load();
+      return true;
+    };
     this.nativeVideo.oncanplay = () => {
       if (requestId !== this.streamRequestId) return;
+      if (this.loadTimeout) clearTimeout(this.loadTimeout);
       this.showPlayerLoading(false);
       this.nativeVideo.play().catch(() => {
         this.showToast('Video is ready. Press Play to start.', 'play');
@@ -1174,16 +1196,17 @@ class AnimeStreamApp {
     };
     this.nativeVideo.onerror = () => {
       if (requestId !== this.streamRequestId) return;
-      if (!triedDirectSource) {
-        triedDirectSource = true;
-        this.showToast('Proxy could not reach the host; trying the source directly…', 'refresh-cw');
-        this.nativeVideo.src = originalUrl;
-        this.nativeVideo.load();
-        return;
-      }
+      if (this.loadTimeout) clearTimeout(this.loadTimeout);
+      if (fallbackToProxy()) return;
       this.handleStreamFailure(this.nativeVideo.error || new Error('Video could not be decoded'), requestId);
     };
-    this.nativeVideo.src = playbackUrl;
+    // Stream direct MP4/WebM straight from the host first so playback does not
+    // bottleneck through the app server, falling back to the proxy if needed.
+    this.loadTimeout = setTimeout(() => {
+      if (requestId !== this.streamRequestId) return;
+      if (this.nativeVideo.readyState < 2) fallbackToProxy();
+    }, 10000);
+    this.nativeVideo.src = originalUrl;
     this.nativeVideo.load();
   }
 
