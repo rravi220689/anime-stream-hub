@@ -8,6 +8,8 @@ const dotenv = require('dotenv');
 const { spawn } = require('child_process');
 const { Ytdl } = require('@distube/ytdl-core');
 const { ANIME } = require('@consumet/extensions');
+const { BoundedCache } = require('./lib/bounded-cache');
+const { isWithinStringLimit, parseBoundedInteger } = require('./lib/request-limits');
 const { safeGet } = require('./lib/safe-fetch');
 const { makeProxyUrl, rewriteHlsManifest } = require('./lib/hls-manifest');
 const {
@@ -42,18 +44,12 @@ app.use('/vendor/hls', express.static(path.join(__dirname, 'node_modules', 'hls.
 }));
 
 // Simple in-memory cache to reduce external API requests and prevent rate-limiting
-const cache = new Map();
+const cache = new BoundedCache({ maxEntries: 500, maxAgeMs: 15 * 60 * 1000 });
 function getCache(key, ttlSeconds = 600) {
-  const item = cache.get(key);
-  if (!item) return null;
-  if (Date.now() - item.timestamp > ttlSeconds * 1000) {
-    cache.delete(key);
-    return null;
-  }
-  return item.data;
+  return cache.get(key, ttlSeconds * 1000);
 }
 function setCache(key, data) {
-  cache.set(key, { data, timestamp: Date.now() });
+  cache.set(key, data);
 }
 
 // AniList GraphQL client
@@ -155,8 +151,8 @@ async function searchYouTube(query, maxResults = 24) {
 // 0. Latest Episode Releases (Real-Time Aired Schedule for Home Page)
 app.get('/api/anime/latest', async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const perPage = parseInt(req.query.limit) || 24;
+    const page = parseBoundedInteger(req.query.page, 1, 1000);
+    const perPage = parseBoundedInteger(req.query.limit, 24, 50);
     const query = `
       query ($page: Int, $perPage: Int) {
         Page(page: $page, perPage: $perPage) {
@@ -204,8 +200,8 @@ app.get('/api/anime/latest', async (req, res) => {
 // 1. Trending Anime & Animations
 app.get('/api/anime/trending', async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const perPage = parseInt(req.query.limit) || 24;
+    const page = parseBoundedInteger(req.query.page, 1, 1000);
+    const perPage = parseBoundedInteger(req.query.limit, 24, 50);
     const query = `
       query ($page: Int, $perPage: Int) {
         Page(page: $page, perPage: $perPage) {
@@ -240,8 +236,8 @@ app.get('/api/anime/trending', async (req, res) => {
 // 2. All-Time Popular Anime & Animated Series
 app.get('/api/anime/popular', async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const perPage = parseInt(req.query.limit) || 24;
+    const page = parseBoundedInteger(req.query.page, 1, 1000);
+    const perPage = parseBoundedInteger(req.query.limit, 24, 50);
     const query = `
       query ($page: Int, $perPage: Int) {
         Page(page: $page, perPage: $perPage) {
@@ -274,8 +270,8 @@ app.get('/api/anime/popular', async (req, res) => {
 // 3. Animated Movies
 app.get('/api/anime/movies', async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const perPage = parseInt(req.query.limit) || 24;
+    const page = parseBoundedInteger(req.query.page, 1, 1000);
+    const perPage = parseBoundedInteger(req.query.limit, 24, 50);
     const query = `
       query ($page: Int, $perPage: Int) {
         Page(page: $page, perPage: $perPage) {
@@ -309,8 +305,8 @@ app.get('/api/anime/movies', async (req, res) => {
 // 4. Cartoons & Kids / Family Animations
 app.get('/api/anime/cartoons', async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const perPage = parseInt(req.query.limit) || 24;
+    const page = parseBoundedInteger(req.query.page, 1, 1000);
+    const perPage = parseBoundedInteger(req.query.limit, 24, 50);
     const query = `
       query ($page: Int, $perPage: Int) {
         Page(page: $page, perPage: $perPage) {
@@ -346,8 +342,14 @@ app.get('/api/anime/search', async (req, res) => {
     const q = req.query.q;
     const genre = req.query.genre;
     const format = req.query.format;
-    const page = parseInt(req.query.page) || 1;
-    const perPage = parseInt(req.query.limit) || 24;
+    const page = parseBoundedInteger(req.query.page, 1, 1000);
+    const perPage = parseBoundedInteger(req.query.limit, 24, 50);
+
+    if (!isWithinStringLimit(q, 200) ||
+        !isWithinStringLimit(genre, 80) ||
+        !isWithinStringLimit(format, 30)) {
+      return res.status(400).json({ success: false, message: 'Search filters are invalid or too long' });
+    }
 
     if (!q && !genre && !format) {
       return res.status(400).json({ success: false, message: 'Search parameter required' });
@@ -392,12 +394,19 @@ app.get('/api/anime/search', async (req, res) => {
 // 5b. Comprehensive Anime Directory / Catalog (A-Z & Filterable List)
 app.get('/api/anime/directory', async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const perPage = parseInt(req.query.limit) || 24;
+    const page = parseBoundedInteger(req.query.page, 1, 1000);
+    const perPage = parseBoundedInteger(req.query.limit, 24, 50);
     const status = req.query.status || undefined; // 'RELEASING', 'FINISHED', 'NOT_YET_RELEASED'
     const genre = req.query.genre || undefined;
     const format = req.query.format || undefined;
     const search = req.query.search || undefined;
+
+    if (!isWithinStringLimit(status, 30) ||
+        !isWithinStringLimit(genre, 80) ||
+        !isWithinStringLimit(format, 30) ||
+        !isWithinStringLimit(search, 200)) {
+      return res.status(400).json({ success: false, message: 'Directory filters are invalid or too long' });
+    }
 
     // Sort mapping
     let sort = ['POPULARITY_DESC'];
@@ -657,8 +666,13 @@ app.get('/api/proxy/subtitle', async (req, res) => {
 // 7. YouTube Real-Time Search for Cartoons & Videos
 app.get('/api/youtube/search', async (req, res) => {
   try {
-    const q = req.query.q || 'classic cartoons full episodes';
-    const limit = parseInt(req.query.limit) || 20;
+    if (!isWithinStringLimit(req.query.q, 200)) {
+      return res.status(400).json({ success: false, message: 'Search query is too long or invalid' });
+    }
+    const q = typeof req.query.q === 'string' && req.query.q
+      ? req.query.q
+      : 'classic cartoons full episodes';
+    const limit = parseBoundedInteger(req.query.limit, 20, 24);
     const results = await searchYouTube(q, limit);
     res.json({ success: true, query: q, data: results });
   } catch (error) {
@@ -1270,18 +1284,39 @@ async function proxyHlsResource(req, res) {
       return res.status(400).send('Missing upstream URL');
     }
 
-    const referer = typeof req.query.referer === 'string'
-      ? req.query.referer
-      : (typeof req.query.embed === 'string' ? req.query.embed : 'https://animeembed.com/');
-    const headers = getAnimeBrowserHeaders(referer);
-    if (req.headers.range) headers.Range = req.headers.range;
+    const rawReferer = typeof req.query.referer === 'string' && req.query.referer.trim()
+      ? req.query.referer.trim()
+      : (typeof req.query.embed === 'string' && req.query.embed.trim() ? req.query.embed.trim() : '');
+    const cleanHeaders = {
+      'User-Agent': 'Mozilla/5.0',
+      'Accept': '*/*'
+    };
+    const headers = rawReferer ? getAnimeBrowserHeaders(rawReferer) : { ...cleanHeaders };
+    if (req.headers.range) {
+      headers.Range = req.headers.range;
+      cleanHeaders.Range = req.headers.range;
+    }
 
-    upstream = await safeGet(req.query.url, {
+    const requestOptions = {
       method: req.method === 'HEAD' ? 'head' : 'get',
       headers,
       responseType: 'stream',
       timeout: 45000
-    });
+    };
+
+    try {
+      upstream = await safeGet(req.query.url, requestOptions);
+    } catch (firstError) {
+      if (rawReferer && firstError.status === 403) {
+        upstream = await safeGet(req.query.url, {
+          ...requestOptions,
+          headers: cleanHeaders
+        });
+      } else {
+        throw firstError;
+      }
+    }
+    const referer = rawReferer;
 
     const upstreamType = String(upstream.headers['content-type'] || '').toLowerCase();
     const isPlaylist = /\.m3u8(?:$|[?#])/i.test(upstream.upstreamUrl) ||
