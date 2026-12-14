@@ -584,21 +584,21 @@ app.get('/api/anime/details/:id', async (req, res) => {
         });
       }
 
-      if (anime.trailer && anime.trailer.site === 'youtube') {
-        servers.push({
-          name: 'Official Trailer (YouTube HD)',
-          type: 'youtube',
-          url: `https://www.youtube-nocookie.com/embed/${anime.trailer.id}?autoplay=1&enablejsapi=1`,
-          youtubeId: anime.trailer.id
-        });
-      }
-
       if (!officialPlaylist && !officialWatchLink) {
         servers.push({
-          name: 'Official Watch Guide (JustWatch)',
+          name: 'Find full episode (JustWatch)',
           type: 'official-external',
           site: 'JustWatch',
           url: externalMirrors.justwatch
+        });
+      }
+
+      if (anime.trailer && anime.trailer.site === 'youtube') {
+        servers.push({
+          name: 'Official Trailer Preview (YouTube)',
+          type: 'youtube',
+          url: `https://www.youtube-nocookie.com/embed/${anime.trailer.id}?autoplay=1&enablejsapi=1`,
+          youtubeId: anime.trailer.id
         });
       }
 

@@ -826,8 +826,13 @@ class AnimeStreamApp {
     }
 
     const provider = String(server.site || 'official provider');
-    this.officialExternalTitle.textContent = `Watch on ${provider}`;
-    this.officialExternalLink.textContent = `Open ${provider} episode`;
+    const isAvailabilityGuide = provider.toLowerCase() === 'justwatch';
+    this.officialExternalTitle.textContent = isAvailabilityGuide
+      ? 'Find legal full-episode availability'
+      : `Watch on ${provider}`;
+    this.officialExternalLink.textContent = isAvailabilityGuide
+      ? 'Search JustWatch'
+      : `Open ${provider} episode`;
     this.officialExternalLink.href = url.href;
     this.officialExternalWatch.classList.remove('hidden');
     return true;
