@@ -14,6 +14,7 @@ const { safeGet } = require('./lib/safe-fetch');
 const { makeProxyUrl, rewriteHlsManifest } = require('./lib/hls-manifest');
 const {
   TMS_CHANNEL_URL,
+  OFFICIAL_YOUTUBE_PLAYLISTS,
   findOfficialPlaylist,
   buildPlaylistLoadOptions
 } = require('./lib/official-youtube');
@@ -149,6 +150,27 @@ async function searchYouTube(query, maxResults = 24) {
 // ---------------- API ENDPOINTS ---------------- //
 
 // 0. Latest Episode Releases (Real-Time Aired Schedule for Home Page)
+app.get('/api/anime/official-free', (req, res) => {
+  const data = OFFICIAL_YOUTUBE_PLAYLISTS.map(entry => ({
+    id: `official-${entry.playlistId}`,
+    type: 'official-playlist-series',
+    title: entry.title,
+    playlistId: entry.playlistId,
+    format: 'FREE OFFICIAL',
+    channel: 'TMS Official YouTube (Full Episodes)',
+    officialUrl: `https://www.youtube.com/playlist?list=${entry.playlistId}`,
+    episodes: 12,
+    externalMirrors: {
+      justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(entry.title)}`,
+      tubi: 'https://tubitv.com/category/anime',
+      pluto: 'https://pluto.tv/us/shows/category/anime/',
+      tms: TMS_CHANNEL_URL,
+      ...getOfficialCatalogLinks(null)
+    }
+  }));
+  res.json({ success: true, data });
+});
+
 app.get('/api/anime/latest', async (req, res) => {
   try {
     const page = parseBoundedInteger(req.query.page, 1, 1000);

@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const { getOfficialCatalogLinks } = require('../lib/official-catalog-links');
 
 const officialChannels = {
+  retrocrush: 'https://www.retrocrush.tv/',
+  plex: 'https://watch.plex.tv/category/anime',
   museIndia: 'https://www.youtube.com/@MuseIndiaChannel',
   aniOneIndia: 'https://www.youtube.com/@AniOneIN',
   museAsia: 'https://www.youtube.com/@MuseAsia',

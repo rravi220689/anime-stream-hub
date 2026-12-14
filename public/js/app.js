@@ -277,6 +277,9 @@ class AnimeStreamApp {
     } else if (category === 'youtube-pokemon') {
       endpoint = '/api/youtube/cartoons?category=pokemon';
       title = 'Pokémon Animated Episodes & Specials';
+    } else if (category === 'official-free') {
+      endpoint = '/api/anime/official-free';
+      title = 'Free Official Full-Episode Anime (Plays In-Site)';
     } else if (category === 'sample-streams') {
       endpoint = '/api/sample-streams';
       title = 'Open Source 4K Animations & HLS Streams';
@@ -426,7 +429,9 @@ class AnimeStreamApp {
       `;
 
       card.addEventListener('click', () => {
-        if (item.type === 'youtube') {
+        if (item.type === 'official-playlist-series') {
+          this.playOfficialPlaylistSeries(item);
+        } else if (item.type === 'youtube') {
           this.playYouTubeVideo(item);
         } else if (item.streamType === 'direct' || item.streamType === 'hls') {
           this.playDirectVideo(item);
@@ -504,6 +509,62 @@ class AnimeStreamApp {
       this.showToast('Could not load anime stream. Try another server or link.', 'alert-triangle');
       this.showPlayerLoading(false);
     }
+  }
+
+  // 1b. Play Official Free YouTube Full-Episode Series In-Site
+  playOfficialPlaylistSeries(item) {
+    this.cancelStreamResolution();
+    this.stopOfficialPlaylistPlayer();
+    this.hideOfficialExternalWatch();
+    const totalEpisodes = item.episodes || 12;
+    const episodesList = Array.from({ length: totalEpisodes }, (_, idx) => {
+      const epNum = idx + 1;
+      return {
+        number: epNum,
+        title: `Episode ${epNum}`,
+        servers: [
+          {
+            name: `Official YouTube: ${item.title}`,
+            type: 'official-youtube-playlist',
+            playlistId: item.playlistId,
+            playlistOptions: {
+              listType: 'playlist',
+              list: item.playlistId,
+              index: idx
+            },
+            officialUrl: item.officialUrl
+          },
+          {
+            name: 'Open Playlist on YouTube',
+            type: 'official-external',
+            site: 'YouTube',
+            url: item.officialUrl
+          }
+        ]
+      };
+    });
+
+    this.currentItem = {
+      type: 'anime',
+      id: item.id,
+      title: item.title,
+      poster: item.thumbnail || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=600',
+      episodesList,
+      totalEpisodes,
+      genres: ['Free Official'],
+      externalMirrors: item.externalMirrors || null
+    };
+    this.failedPlaybackServers.clear();
+    this.currentEpisode = 1;
+    this.currentServerIndex = 0;
+
+    this.playerSection.classList.remove('hidden');
+    this.scrollToPlayer();
+    this.renderPlayerMeta();
+    this.renderEpisodeGrid();
+    this.renderExternalMirrors();
+    this.loadStreamForCurrentEpisode();
+    this.saveHistory();
   }
 
   // 2. Play Direct MP4 / M3U8 Stream
@@ -605,6 +666,8 @@ class AnimeStreamApp {
       ${mirrors.justwatch ? `<a href="${mirrors.justwatch}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="search"></i> Find legal availability</a>` : ''}
       ${mirrors.tubi ? `<a href="${mirrors.tubi}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Search Tubi</a>` : ''}
       ${mirrors.pluto ? `<a href="${mirrors.pluto}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> Pluto TV Anime</a>` : ''}
+      ${mirrors.retrocrush ? `<a href="${mirrors.retrocrush}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="film"></i> RetroCrush Free</a>` : ''}
+      ${mirrors.plex ? `<a href="${mirrors.plex}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Plex Free Anime</a>` : ''}
       ${mirrors.tencent ? `<a href="${mirrors.tencent}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn">Search Tencent Video</a>` : ''}
       ${mirrors.tms ? `<a href="${mirrors.tms}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> TMS Official Episodes</a>` : ''}
       ${mirrors.museIndia ? `<a href="${mirrors.museIndia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Muse India</a>` : ''}
