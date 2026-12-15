@@ -849,6 +849,7 @@ class AnimeStreamApp {
       const player = await this.ensureOfficialPlaylistPlayer();
       if (requestId !== this.streamRequestId) return;
       this.getOfficialPlaylistElement()?.classList.remove('hidden');
+      player.getIframe?.()?.classList.remove('hidden');
       if (!server.playlistOptions ||
           server.playlistOptions.list !== server.playlistId ||
           !Number.isInteger(server.playlistOptions.index) ||

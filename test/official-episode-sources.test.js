@@ -17,9 +17,15 @@ test('uses the verified official playlist for in-site full-episode playback', ()
     availabilityUrl: AVAILABILITY_URL
   });
 
-  assert.equal(sources.length, 1);
+  assert.equal(sources.length, 2);
   assert.equal(sources[0].type, 'official-youtube-playlist');
   assert.equal(sources[0].playlistOptions.index, 2);
+  assert.deepEqual(sources[1], {
+    name: 'Open official YouTube playlist',
+    type: 'official-external',
+    site: 'YouTube',
+    url: 'https://www.youtube.com/playlist?list=PLj2Ugc-vxcWGDWFMIlD5i-gz3u2s4tMa-'
+  });
   assert.ok(sources.every(source => source.type !== 'youtube'));
 });
 
