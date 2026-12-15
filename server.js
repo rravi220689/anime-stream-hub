@@ -14,12 +14,10 @@ const { safeGet } = require('./lib/safe-fetch');
 const { makeProxyUrl, rewriteHlsManifest } = require('./lib/hls-manifest');
 const {
   TMS_CHANNEL_URL,
-  OFFICIAL_YOUTUBE_PLAYLISTS,
-  findOfficialPlaylist,
-  buildPlaylistLoadOptions
+  OFFICIAL_YOUTUBE_PLAYLISTS
 } = require('./lib/official-youtube');
-const { getOfficialWatchLink } = require('./lib/official-watch-link');
 const { getOfficialCatalogLinks } = require('./lib/official-catalog-links');
+const { buildOfficialEpisodeSources } = require('./lib/official-episode-sources');
 
 dotenv.config();
 
@@ -545,7 +543,6 @@ app.get('/api/anime/details/:id', async (req, res) => {
     const episodeCount = Math.min(Math.max(1, totalEps), 1500);
     const episodes = [];
     const mainTitle = anime.title.english || anime.title.romaji;
-    const officialPlaylist = findOfficialPlaylist(anime);
     const cleanSlug = encodeURIComponent(mainTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''));
 
     // Official, ad-supported services and a legal availability guide.
@@ -561,46 +558,12 @@ app.get('/api/anime/details/:id', async (req, res) => {
     for (let i = 1; i <= episodeCount; i++) {
       // Find matching streaming episode if available
       const streamEp = anime.streamingEpisodes?.[i - 1];
-
-      const servers = [];
-
-      if (officialPlaylist) {
-        servers.push({
-          name: `Official YouTube: ${officialPlaylist.title}`,
-          type: 'official-youtube-playlist',
-          playlistId: officialPlaylist.playlistId,
-          playlistOptions: buildPlaylistLoadOptions(officialPlaylist.playlistId, i),
-          officialUrl: `https://www.youtube.com/playlist?list=${officialPlaylist.playlistId}`
-        });
-      }
-
-      const officialWatchLink = getOfficialWatchLink(streamEp);
-      if (officialWatchLink) {
-        servers.push({
-          name: `Official link (${officialWatchLink.site})`,
-          type: 'official-external',
-          site: officialWatchLink.site,
-          url: officialWatchLink.url
-        });
-      }
-
-      if (!officialPlaylist && !officialWatchLink) {
-        servers.push({
-          name: 'Find full episode (JustWatch)',
-          type: 'official-external',
-          site: 'JustWatch',
-          url: externalMirrors.justwatch
-        });
-      }
-
-      if (anime.trailer && anime.trailer.site === 'youtube') {
-        servers.push({
-          name: 'Official Trailer Preview (YouTube)',
-          type: 'youtube',
-          url: `https://www.youtube-nocookie.com/embed/${anime.trailer.id}?autoplay=1&enablejsapi=1`,
-          youtubeId: anime.trailer.id
-        });
-      }
+      const servers = buildOfficialEpisodeSources({
+        anime,
+        streamEp,
+        episodeNumber: i,
+        availabilityUrl: externalMirrors.justwatch
+      });
 
       episodes.push({
         number: i,
