@@ -15,6 +15,11 @@ const {
   TMS_CHANNEL_URL,
   OFFICIAL_YOUTUBE_PLAYLISTS
 } = require('./lib/official-youtube');
+const {
+  REFRESH_INTERVAL_MS: OFFICIAL_PLAYLIST_REFRESH_INTERVAL_MS,
+  refreshOfficialPlaylistIndex,
+  getOfficialPlaylistsForAnime
+} = require('./lib/official-playlist-discovery');
 const { getOfficialCatalogLinks } = require('./lib/official-catalog-links');
 const { buildOfficialEpisodeSources } = require('./lib/official-episode-sources');
 
@@ -546,6 +551,7 @@ app.get('/api/anime/details/:id', async (req, res) => {
 
     // Official, ad-supported services and a legal availability guide.
     // These open the provider's own player; they are not proxied or downloaded.
+    const officialPlaylists = await getOfficialPlaylistsForAnime(anime);
     const externalMirrors = {
       justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(mainTitle)}`,
       tubi: 'https://tubitv.com/category/anime',
@@ -557,7 +563,11 @@ app.get('/api/anime/details/:id', async (req, res) => {
     for (let i = 1; i <= episodeCount; i++) {
       // Find matching streaming episode if available
       const streamEp = anime.streamingEpisodes?.[i - 1];
-      const servers = buildOfficialEpisodeSources({ anime, episodeNumber: i });
+      const servers = buildOfficialEpisodeSources({
+        anime,
+        episodeNumber: i,
+        officialPlaylists
+      });
 
       episodes.push({
         number: i,
@@ -1652,6 +1662,16 @@ app.use((req, res) => {
 });
 
 // Start Server
+refreshOfficialPlaylistIndex().catch(error => {
+  console.warn('Initial official playlist discovery failed:', error.message);
+});
+const officialPlaylistRefreshTimer = setInterval(() => {
+  refreshOfficialPlaylistIndex().catch(error => {
+    console.warn('Scheduled official playlist discovery failed:', error.message);
+  });
+}, OFFICIAL_PLAYLIST_REFRESH_INTERVAL_MS);
+officialPlaylistRefreshTimer.unref();
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`AnimeStreamHub Server running on http://localhost:${PORT}`);
 });

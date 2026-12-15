@@ -7,7 +7,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-22.x-green?logo=node.js)](package.json)
 [![License: ISC](https://img.shields.io/badge/License-ISC-yellow.svg)](LICENSE)
 
-AniStream HUB is a modern web application engineered to aggregate, stream, and download animations and cartoons from diverse sources (such as Gogoanime, Animepahe, YouTube, VidSrc, and direct MP4/M3U8 streams) with responsive auto-adjustment across mobile phones, tablets, foldables, laptops, and ultra-wide displays.
+AniStream HUB is a modern web application for discovering animation metadata and playing supported, authorized video sources across mobile phones, tablets, foldables, laptops, and ultra-wide displays. Anime episode playback is limited to official in-site embeds; third-party mirror extraction is not supported.
 
 ---
 
@@ -23,25 +23,22 @@ AniStream HUB is a modern web application engineered to aggregate, stream, and d
 ---
 
 ### 📺 2. Multi-Source Streaming Engine (Playable In-Site)
+- **Anime source policy**: Anime episodes use official playlist embeds only. A background index refreshes official Muse Asia and Ani-One Asia playlist pages every six hours, and exposes a playlist only when it contains at least two numbered episodes (at least three minutes each) from the expected official channel. Curated TMS playlists remain available. Region and embed restrictions still apply, so some titles correctly show no in-site source.
 - **Multi-Server Provider Switcher**:
-  - **Server 1 (VidSrc Fast)**: High-speed anime and cartoon streaming backend.
-  - **Server 2 (AutoEmbed HD)**: Ultra HD streaming server with multi-subtitle support.
-  - **Server 3 (2Embed Stream)**: Alternative high-reliability streaming mirror.
-  - **Server 4 (SmashyStream)**: Fallback ad-filtered anime server.
-  - **Server 5 (EmbedSU)**: Fast streaming node for movies and series.
-  - **YouTube HD Player**: Seamless embedded playback with ad-free sandbox containers.
+  - **Official YouTube playlists**: Authorized in-site episode playback where the channel permits embedding.
+  - **Supported non-anime embeds**: Provider-specific playback for other supported media.
   - **Direct HLS / MP4 Player**: Native HTML5 player with Hls.js for adaptive `.m3u8` and `.mp4` video files.
 - **Episode Navigator**: Complete episode grid with next/prev buttons, quick jump selector, and automatic "watched" indicators.
 
 ---
 
 ### 📥 3. Video & Embedded Subtitle Download Manager
-- **Full Anime Episode Downloads**: Downloads full 24-minute episodes (not short teaser clips) remuxed directly into high-quality MP4 or MP3 with multi-resolution support (1080p, 720p, 480p, 360p).
+- **Anime playlist playback is stream-only**: Official playlist embeds are not extracted, proxied, or downloaded by the anime episode player.
 - **Universal Crystal-Clear AAC Audio**: Audio is transcoded to pristine 192kbps AAC 48kHz stereo, guaranteeing 100% audio compatibility and synchronization on every Android device, tablet, TV, VLC, and MX Player without any audio start delays or silent playback issues.
 - **Subtitles Embedded Directly Inside Video Downloads**: English subtitles are embedded straight into the downloaded `.mp4` video container (`mov_text` soft-subtitle stream marked as default), completely eliminating separate loose `.srt` files and providing instant one-file playback with subtitles in all mobile and TV video players. Dedicated subtitle-only downloads (`.srt`) remain available on demand.
 - **Real-Time Download Progress Tracking**: Real-time progress tracking (`%`, `XX MB / YY MB`, animated progress bar, status text) visible in Android system notifications, in-app floating progress card, and dedicated in-app **Download Manager Dialog**.
 - **In-App APK Upgrader**: Seamless one-click in-app update checker for both Mobile and TV apps. Notifies users of new releases, downloads the updated APK, and launches the Android Package Installer directly with zero data loss using matching release keystore signatures (`anistream-release.jks`).
-- **High-Quality MP3 Audio Downloads**: Direct high-fidelity 320kbps MP3 audio extraction from any anime episode, YouTube cartoon, or direct video stream.
+- **Media Downloads**: Download controls are limited to supported sources that permit downloading; official anime playlist episodes remain stream-only.
 - **YouTube Video Downloader**: Integrated access to Cobalt HD (1080p/720p ad-free), Y2Mate (MP4/MP3), and SaveFrom.
 - **Stream Link Exporter**: One-click copy stream source URL for VLC, MPV, or external download managers.
 - **Dynamic Server URL Updater**: Easily update and test backend server URLs anytime in both mobile and TV apps (on home screen and inside video player) with one-click presets (`http://rravi.ddns.net:4008`, `http://10.0.2.2:5050`) and live connection ping testing.
@@ -61,10 +58,10 @@ AniStream HUB is a modern web application engineered to aggregate, stream, and d
 ---
 
 ### 🔗 5. "Paste & Play Any Link" Universal Streamer
-- Paste **ANY** external video URL to instantly stream and unlock download options:
+- Paste a supported, authorized media URL to stream it in the compatible player:
   - YouTube video URLs (`youtube.com/watch?v=...` or `youtu.be/...`)
   - Direct `.mp4`, `.webm`, or `.m3u8` video URLs
-  - AnimePahe / Gogoanime / third-party embed links
+- Anime episode extraction from third-party mirrors is disabled; use the official playlist sources listed for that title.
 
 ---
 
