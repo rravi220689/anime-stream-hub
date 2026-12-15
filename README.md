@@ -23,7 +23,7 @@ AniStream HUB is a modern web application for discovering animation metadata and
 ---
 
 ### 📺 2. Multi-Source Streaming Engine (Playable In-Site)
-- **Anime source policy**: Anime episodes use official playlist embeds only. A background index refreshes official Muse Asia and Ani-One Asia playlist pages every six hours, and exposes a playlist only when it contains at least two numbered episodes (at least three minutes each) from the expected official channel. Curated TMS playlists remain available. Region and embed restrictions still apply, so some titles correctly show no in-site source.
+- **Anime source policy**: Anime episodes use official playlist embeds only. A background index refreshes official Muse Asia, Ani-One Asia, Muse India, Ani-One India, and It's Anime powered by REMOW playlist pages every six hours. It exposes a playlist only when episode numbering, runtime, uploader, title, and season checks pass; ambiguous duplicate episode numbers are rejected. Curated TMS playlists remain available. Region and embed restrictions still apply, so some titles correctly show no in-site source.
 - **Multi-Server Provider Switcher**:
   - **Official YouTube playlists**: Authorized in-site episode playback where the channel permits embedding.
   - **Supported non-anime embeds**: Provider-specific playback for other supported media.

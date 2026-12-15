@@ -6,6 +6,7 @@ const {
   OFFICIAL_PLAYLIST_CHANNELS,
   extractPlaylistCandidates,
   extractPlaylistVideos,
+  extractEpisodeNumber,
   matchesAnimeTitle,
   createOfficialPlaylistDiscovery
 } = require('../lib/official-playlist-discovery');
@@ -85,6 +86,16 @@ test('discovers playlists from only the configured official channel pages', () =
       channelUrl: 'https://www.youtube.com/@MuseAsia/playlists'
     }
   ]);
+  assert.deepEqual(
+    OFFICIAL_PLAYLIST_CHANNELS.map(({ name, url }) => ({ name, url })),
+    [
+      { name: 'Muse Asia', url: 'https://www.youtube.com/@MuseAsia/playlists' },
+      { name: 'Ani-One Asia', url: 'https://www.youtube.com/@AniOneAsia/playlists' },
+      { name: 'Muse India', url: 'https://www.youtube.com/@MuseIndiaChannel/playlists' },
+      { name: 'Ani-One India', url: 'https://www.youtube.com/@AniOneIN/playlists' },
+      { name: "It's Anime powered by REMOW", url: 'https://www.youtube.com/@ItsAnimeJP/playlists' }
+    ]
+  );
 });
 
 test('extracts full episode numbers, durations, and uploader from playlist entries', () => {
@@ -117,11 +128,36 @@ test('matches exact anime titles and does not cross between seasons', () => {
     { title: { english: 'Laid-back Camp' }, synonyms: ['Yuru Camp'] },
     'Laid-back Camp | Yuru Camp | Official'
   ), true);
+  assert.equal(
+    matchesAnimeTitle({ title: { english: 'My Hero Academia 4th Season' } }, '⟪MY HERO ACADEMIA⟫ | Season 4'),
+    true
+  );
+  assert.equal(
+    matchesAnimeTitle({ title: { english: 'My Hero Academia 4th Season' } }, '⟪MY HERO ACADEMIA⟫ | Season 3'),
+    false
+  );
+  assert.equal(
+    matchesAnimeTitle({ title: { english: 'Assassination Classroom 2nd Season' } }, '[Hindi Dub] Assassination Classroom'),
+    false
+  );
+  assert.equal(
+    matchesAnimeTitle({ title: { english: 'Zom 100: Bucket List of the Dead' } }, '[Hindi Dub] Zom 100: Bucket List of the Dead | Muse IN'),
+    true
+  );
+  assert.equal(
+    matchesAnimeTitle({ title: { english: 'Tougen Anki 2nd Season' } }, 'TOUGEN ANKI | 2026 • Season 2 (Nikko Kegon Falls Arc) • 12 Episodes'),
+    true
+  );
+});
+
+test('parses India-channel episode-number formats without treating seasons as episodes', () => {
+  assert.equal(extractEpisodeNumber('⟪MY HERO ACADEMIA⟫ Episode-64 (EN Sub / JP Dub)'), 64);
+  assert.equal(extractEpisodeNumber('SPY×FAMILY Episode 38 (S3E01) | Muse IN'), 1);
+  assert.equal(extractEpisodeNumber('TOUGEN ANKI: Nikko Kegon Falls Arc (S2) EP 11'), 11);
 });
 
 test('background discovery adds only numbered long episodes from the official uploader', async () => {
   const [channel] = OFFICIAL_PLAYLIST_CHANNELS;
-  const otherChannel = OFFICIAL_PLAYLIST_CHANNELS[1];
   const channelHtml = ytInitialData({
     contents: [playlistLockup('PLverified12345', 'Example Series Season 2')]
   });
@@ -138,7 +174,9 @@ test('background discovery adds only numbered long episodes from the official up
     now: () => now,
     fetchText: async url => {
       if (url === channel.url) return channelHtml;
-      if (url === otherChannel.url) return ytInitialData({ contents: [] });
+      if (OFFICIAL_PLAYLIST_CHANNELS.some(configured => configured.url === url)) {
+        return ytInitialData({ contents: [] });
+      }
       if (url === 'https://www.youtube.com/playlist?list=PLverified12345') return playlistHtml;
       throw new Error(`Unexpected URL: ${url}`);
     }
@@ -168,4 +206,99 @@ test('background discovery adds only numbered long episodes from the official up
 
   now += 1000;
   assert.equal((await discovery.getStatus()).refreshedAt, 1000);
+});
+
+test('maps a combined-season playlist only to videos for the selected season', async () => {
+  const [channel] = OFFICIAL_PLAYLIST_CHANNELS;
+  const channelHtml = ytInitialData({
+    contents: [playlistLockup('PLcombined12345', 'Example Series')]
+  });
+  const playlistHtml = ytInitialData({
+    contents: [
+      videoLockup('s1e1', 'Example Series Season 1 Episode 01', 'Muse Asia', '23:45'),
+      videoLockup('s1e2', 'Example Series Season 1 Episode 02', 'Muse Asia', '23:45'),
+      videoLockup('s2e1', 'Example Series Season 2 Episode 01', 'Muse Asia', '23:45'),
+      videoLockup('s2e2', 'Example Series Season 2 Episode 02', 'Muse Asia', '23:45')
+    ]
+  });
+  const discovery = createOfficialPlaylistDiscovery({
+    fetchText: async url => {
+      if (OFFICIAL_PLAYLIST_CHANNELS.some(configured => configured.url === url)) {
+        return url === channel.url ? channelHtml : ytInitialData({ contents: [] });
+      }
+      if (url === 'https://www.youtube.com/playlist?list=PLcombined12345') return playlistHtml;
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+  });
+
+  await discovery.refreshOfficialPlaylistIndex();
+  const seasonOne = await discovery.getOfficialPlaylistsForAnime({
+    title: { english: 'Example Series' },
+    synonyms: []
+  });
+  assert.deepEqual(seasonOne[0].episodeIndexes, { 1: 0, 2: 1 });
+
+  const seasonTwo = await discovery.getOfficialPlaylistsForAnime({
+    title: { english: 'Example Series Season 2' },
+    synonyms: []
+  });
+  assert.deepEqual(seasonTwo[0].episodeIndexes, { 1: 2, 2: 3 });
+});
+
+test('rejects duplicate episode numbers within the same season', async () => {
+  const [channel] = OFFICIAL_PLAYLIST_CHANNELS;
+  const channelHtml = ytInitialData({
+    contents: [playlistLockup('PLduplicate12345', 'Example Series')]
+  });
+  const playlistHtml = ytInitialData({
+    contents: [
+      videoLockup('ep1a', 'Example Series Season 1 Episode 01', 'Muse Asia', '23:45'),
+      videoLockup('ep1b', 'Example Series Season 1 Episode 01 (Hindi Dub)', 'Muse Asia', '23:45'),
+      videoLockup('ep2', 'Example Series Season 1 Episode 02', 'Muse Asia', '23:45')
+    ]
+  });
+  const discovery = createOfficialPlaylistDiscovery({
+    fetchText: async url => {
+      if (OFFICIAL_PLAYLIST_CHANNELS.some(configured => configured.url === url)) {
+        return url === channel.url ? channelHtml : ytInitialData({ contents: [] });
+      }
+      if (url === 'https://www.youtube.com/playlist?list=PLduplicate12345') return playlistHtml;
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+  });
+
+  await discovery.refreshOfficialPlaylistIndex();
+  assert.deepEqual(await discovery.getOfficialPlaylistsForAnime({
+    title: { english: 'Example Series' },
+    synonyms: []
+  }), []);
+});
+
+test('does not expose global episode numbers outside a season episode count', async () => {
+  const [channel] = OFFICIAL_PLAYLIST_CHANNELS;
+  const channelHtml = ytInitialData({
+    contents: [playlistLockup('PLglobal12345', 'Example Series Season 4')]
+  });
+  const playlistHtml = ytInitialData({
+    contents: [
+      videoLockup('ep64', 'Example Series Episode-64', 'Muse Asia', '23:45'),
+      videoLockup('ep65', 'Example Series Episode-65', 'Muse Asia', '23:45')
+    ]
+  });
+  const discovery = createOfficialPlaylistDiscovery({
+    fetchText: async url => {
+      if (OFFICIAL_PLAYLIST_CHANNELS.some(configured => configured.url === url)) {
+        return url === channel.url ? channelHtml : ytInitialData({ contents: [] });
+      }
+      if (url === 'https://www.youtube.com/playlist?list=PLglobal12345') return playlistHtml;
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+  });
+
+  await discovery.refreshOfficialPlaylistIndex();
+  assert.deepEqual(await discovery.getOfficialPlaylistsForAnime({
+    title: { english: 'Example Series 4th Season' },
+    episodes: 25,
+    synonyms: []
+  }), []);
 });
