@@ -770,6 +770,7 @@ class AnimeStreamApp {
             onStateChange: event => {
               if (this.youtubePlaylistRequestId !== this.streamRequestId) return;
               if (event.data === window.YT.PlayerState.PLAYING) {
+                this.hideOfficialExternalWatch();
                 this.showPlayerLoading(false);
               }
             },
@@ -834,6 +835,24 @@ class AnimeStreamApp {
     this.officialExternalLink.href = url.href;
     this.officialExternalWatch.classList.remove('hidden');
     return true;
+  }
+
+  showOfficialPlaylistFallback(server) {
+    const playlistId = server?.playlistId;
+    const index = server?.playlistOptions?.index;
+    if (!/^[\w-]{10,}$/.test(playlistId || '') ||
+        !Number.isInteger(index) ||
+        index < 0) {
+      return false;
+    }
+
+    const url = new URL('https://www.youtube.com/playlist');
+    url.searchParams.set('list', playlistId);
+    url.searchParams.set('index', String(index + 1));
+    return this.showOfficialExternalWatch({
+      site: 'YouTube',
+      url: url.href
+    });
   }
 
   async loadOfficialPlaylist(server, requestId) {
@@ -1081,6 +1100,10 @@ class AnimeStreamApp {
 
     this.showPlayerLoading(false);
     console.error('Playback failed:', error);
+    const failedServer = servers[this.currentServerIndex];
+    if (failedServer?.type === 'official-youtube-playlist') {
+      this.showOfficialPlaylistFallback(failedServer);
+    }
     const timedOut = /timeout|timed out/i.test(String(error?.message || ''));
     this.showToast(
       timedOut
