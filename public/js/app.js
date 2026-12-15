@@ -489,10 +489,15 @@ class AnimeStreamApp {
         idMal: anime.idMal,
         title: anime.title.english || anime.title.romaji,
         poster: anime.coverImage.large,
-        episodesList: anime.episodesList || [],
+        episodesList: (anime.episodesList || []).map(episode => ({
+          ...episode,
+          servers: (Array.isArray(episode.servers) ? episode.servers : []).filter(source =>
+            source?.type === 'official-youtube-playlist' && /^[\w-]{10,}$/.test(source.playlistId || '')
+          )
+        })),
         totalEpisodes: totalEpisodes,
         genres: anime.genres || [],
-        externalMirrors: anime.externalMirrors || null
+        externalMirrors: null
       };
       this.failedPlaybackServers.clear();
 
@@ -506,7 +511,7 @@ class AnimeStreamApp {
     } catch (err) {
       if (requestId !== this.streamRequestId) return;
       console.error('Play anime failed:', err);
-      this.showToast('Could not load anime stream. Try another server or link.', 'alert-triangle');
+      this.showToast('Could not load anime details. Only verified in-site episode sources are offered.', 'alert-triangle');
       this.showPlayerLoading(false);
     }
   }
@@ -531,14 +536,7 @@ class AnimeStreamApp {
               listType: 'playlist',
               list: item.playlistId,
               index: idx
-            },
-            officialUrl: item.officialUrl
-          },
-          {
-            name: 'Open Playlist on YouTube',
-            type: 'official-external',
-            site: 'YouTube',
-            url: item.officialUrl
+            }
           }
         ]
       };
@@ -552,7 +550,7 @@ class AnimeStreamApp {
       episodesList,
       totalEpisodes,
       genres: ['Free Official'],
-      externalMirrors: item.externalMirrors || null
+      externalMirrors: null
     };
     this.failedPlaybackServers.clear();
     this.currentEpisode = 1;
@@ -873,6 +871,10 @@ class AnimeStreamApp {
       this.showToast('Select an item to stream first', 'alert-circle');
       return;
     }
+    if (this.currentItem.type === 'anime') {
+      this.showToast('Anime playback is limited to official in-site embeds.', 'alert-circle');
+      return;
+    }
     const servers = this.currentItem.episodesList?.[this.currentEpisode - 1]?.servers || [];
     const currentServer = servers[this.currentServerIndex];
     const fallbackServer = currentServer?.type === 'resolved-hls'
@@ -897,12 +899,30 @@ class AnimeStreamApp {
     this.embedIframe.onload = null;
     this.hideOfficialExternalWatch();
     const epData = this.currentItem.episodesList[this.currentEpisode - 1];
-    if (!epData || !epData.servers || epData.servers.length === 0) {
-      this.showToast('Episode streaming servers not found', 'alert-circle');
+    const rawServers = Array.isArray(epData?.servers) ? epData.servers : [];
+    const servers = this.currentItem.type === 'anime'
+      ? rawServers.filter(server =>
+          server?.type === 'official-youtube-playlist' && /^[\w-]{10,}$/.test(server.playlistId || '')
+        )
+      : rawServers;
+    if (!epData || servers.length === 0) {
+      this.stopOfficialPlaylistPlayer();
+      this.hideOfficialExternalWatch();
+      this.embedIframe.classList.add('hidden');
+      this.embedIframe.src = '';
+      this.nativeVideo.pause();
+      this.nativeVideo.removeAttribute('src');
+      this.nativeVideo.load();
+      this.serverList.textContent = this.currentItem.type === 'anime'
+        ? 'No verified free, legally embeddable full episode is available.'
+        : 'No streaming source is available for this episode.';
+      this.showPlayerLoading(false);
+      this.showToast(this.currentItem.type === 'anime'
+        ? 'No verified legal in-site source is available.'
+        : 'Episode streaming source is unavailable.', 'alert-circle');
       return;
     }
 
-    const servers = epData.servers;
     if (this.currentServerIndex >= servers.length) {
       this.currentServerIndex = 0;
     }
@@ -1048,7 +1068,7 @@ class AnimeStreamApp {
     const servers = this.currentItem?.episodesList?.[this.currentEpisode - 1]?.servers || [];
     const fallbackIndex = servers.findIndex((server, index) =>
       index !== this.currentServerIndex &&
-      ['official-youtube-playlist', 'official-external', 'youtube', 'hls', 'direct', 'resolved-hls'].includes(server.type) &&
+      server.type === 'official-youtube-playlist' &&
       !this.failedPlaybackServers.has(`${this.currentEpisode}:${index}`)
     );
 
@@ -1064,8 +1084,8 @@ class AnimeStreamApp {
     const timedOut = /timeout|timed out/i.test(String(error?.message || ''));
     this.showToast(
       timedOut
-        ? 'The episode source timed out. Try the official watch options below.'
-        : 'This stream is unavailable. Try the official watch options below.',
+        ? 'The official upload timed out. No other verified in-site source is available.'
+        : 'This official upload cannot be played here. No other verified in-site source is available.',
       'alert-triangle'
     );
   }
@@ -1494,12 +1514,8 @@ class AnimeStreamApp {
       if (filterBar) filterBar.classList.add('hidden');
       optionsList.innerHTML = `
         <div class="download-unavailable">
-          <p>This episode is hosted by the official YouTube channel. Downloads are not provided by this site.</p>
-          <p>Use YouTube's own offline-viewing option where available.</p>
-          <a href="https://www.youtube.com/playlist?list=${encodeURIComponent(selectedServer.playlistId)}"
-             target="_blank" rel="noopener noreferrer" class="mirror-link-btn">
-            <i data-lucide="youtube"></i> Open official playlist
-          </a>
+          <p>This episode is hosted by an official YouTube channel. Downloads are not provided by this site.</p>
+          <p>Use the in-site player when the upload permits embedding. No external playback fallback is offered.</p>
         </div>
       `;
       this.renderIcons();
