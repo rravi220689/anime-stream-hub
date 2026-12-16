@@ -1066,9 +1066,9 @@ body {
 }
 .server-buttons-list {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  overflow-x: auto;
   padding-bottom: 4px;
 }
 .server-btn {
@@ -1246,7 +1246,7 @@ body {
   padding: 10px 14px;
   animation: slideUp 0.25s ease;
 }
-@media (min-width: 768px) {
+@media (min-width: 900px) {
   .mini-player {
     max-width: 380px;
     left: auto;
