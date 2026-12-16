@@ -773,13 +773,14 @@ app.get('/api/anime/details/:id', async (req, res) => {
         });
       }
 
-      if (anime.trailer && anime.trailer.site === 'youtube') {
+      if (anime.trailer && anime.trailer.site === 'youtube' && anime.trailer.id) {
+        const trailerId = String(anime.trailer.id).trim();
         servers.push({
           name: 'Official Trailer (YouTube HD)',
           type: 'youtube',
-          url: `https://www.youtube.com/embed/${anime.trailer.id}?autoplay=1&enablejsapi=1&cc_load_policy=1&cc_lang_pref=en`,
-          youtubeId: anime.trailer.id,
-          watchUrl: `https://www.youtube.com/watch?v=${anime.trailer.id}`
+          url: `https://www.youtube.com/embed/${encodeURIComponent(trailerId)}?autoplay=1&enablejsapi=1&cc_load_policy=1&cc_lang_pref=en`,
+          youtubeId: trailerId,
+          watchUrl: `https://www.youtube.com/watch?v=${encodeURIComponent(trailerId)}`
         });
       }
 

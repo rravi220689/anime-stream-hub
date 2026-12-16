@@ -493,13 +493,11 @@ class AnimeStreamApp {
         poster: anime.coverImage.large,
         episodesList: (anime.episodesList || []).map(episode => ({
           ...episode,
-          servers: (Array.isArray(episode.servers) ? episode.servers : []).filter(source =>
-            source?.type === 'official-youtube-playlist' && /^[\w-]{10,}$/.test(source.playlistId || '')
-          )
+          servers: this.filterPlayableServers(episode.servers)
         })),
         totalEpisodes: totalEpisodes,
         genres: anime.genres || [],
-        externalMirrors: null
+        externalMirrors: anime.externalMirrors || null
       };
       this.failedPlaybackServers.clear();
 
@@ -600,7 +598,7 @@ class AnimeStreamApp {
       episodesList,
       totalEpisodes,
       genres: ['Free Official'],
-      externalMirrors: null
+      externalMirrors: item.externalMirrors || null
     };
     this.failedPlaybackServers.clear();
     this.currentEpisode = 1;
@@ -961,6 +959,16 @@ class AnimeStreamApp {
     }
   }
 
+  filterPlayableServers(rawServers) {
+    return (Array.isArray(rawServers) ? rawServers : []).filter(server => {
+      if (!server || !server.type) return false;
+      if (server.type === 'official-youtube-playlist') {
+        return /^[\w-]{10,}$/.test(server.playlistId || '');
+      }
+      return ['auto-resolve', 'youtube', 'embed', 'direct', 'hls', 'resolved-hls', 'official-external'].includes(server.type);
+    });
+  }
+
   // Load stream for current episode of anime
   loadStreamForCurrentEpisode() {
     if (!this.currentItem || !this.currentItem.episodesList) return;
@@ -971,14 +979,7 @@ class AnimeStreamApp {
     this.embedIframe.onload = null;
     this.hideOfficialExternalWatch();
     const epData = this.currentItem.episodesList[this.currentEpisode - 1];
-    const rawServers = Array.isArray(epData?.servers) ? epData.servers : [];
-    const servers = rawServers.filter(server => {
-      if (!server || !server.type) return false;
-      if (server.type === 'official-youtube-playlist') {
-        return /^[\w-]{10,}$/.test(server.playlistId || '');
-      }
-      return ['auto-resolve', 'youtube', 'embed', 'direct', 'hls', 'resolved-hls', 'official-external'].includes(server.type);
-    });
+    const servers = this.filterPlayableServers(epData?.servers);
     if (!epData || servers.length === 0) {
       this.stopOfficialPlaylistPlayer();
       this.hideOfficialExternalWatch();
