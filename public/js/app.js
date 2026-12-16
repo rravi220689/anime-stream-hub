@@ -972,11 +972,13 @@ class AnimeStreamApp {
     this.hideOfficialExternalWatch();
     const epData = this.currentItem.episodesList[this.currentEpisode - 1];
     const rawServers = Array.isArray(epData?.servers) ? epData.servers : [];
-    const servers = this.currentItem.type === 'anime'
-      ? rawServers.filter(server =>
-          server?.type === 'official-youtube-playlist' && /^[\w-]{10,}$/.test(server.playlistId || '')
-        )
-      : rawServers;
+    const servers = rawServers.filter(server => {
+      if (!server || !server.type) return false;
+      if (server.type === 'official-youtube-playlist') {
+        return /^[\w-]{10,}$/.test(server.playlistId || '');
+      }
+      return ['auto-resolve', 'youtube', 'embed', 'direct', 'hls', 'resolved-hls', 'official-external'].includes(server.type);
+    });
     if (!epData || servers.length === 0) {
       this.stopOfficialPlaylistPlayer();
       this.hideOfficialExternalWatch();
