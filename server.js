@@ -31,6 +31,7 @@ const {
   resolveInternetEpisodeSources,
   getProviderHealthSnapshot
 } = require('./lib/multi-source-resolver');
+const { resolveEpisodeSubtitles } = require('./lib/subtitle-resolver');
 const { getOfficialWatchLink } = require('./lib/official-watch-link');
 const { getOfficialCatalogLinks } = require('./lib/official-catalog-links');
 const { buildOfficialEpisodeSources } = require('./lib/official-episode-sources');
@@ -701,14 +702,21 @@ app.get('/api/anime/details/:id', async (req, res) => {
     // When no official playlist covers the target episode, auto-fetch working
     // streams across multiple internet sources for immediate playback.
     const targetHasOfficial = resolvedByNumber.has(clampedTargetEp) || !!resolvedOfficialEpisodes[clampedTargetEp - 1];
-    const targetInternetServers = targetHasOfficial
-      ? []
-      : await resolveInternetEpisodeSources({
-          animeId: anime.id,
-          titles: allTitles,
-          episodeNumber: clampedTargetEp,
-          isMovie
-        }).catch(() => []);
+    const [targetInternetServers, targetSubtitle] = await Promise.all([
+      targetHasOfficial
+        ? Promise.resolve([])
+        : resolveInternetEpisodeSources({
+            animeId: anime.id,
+            titles: allTitles,
+            episodeNumber: clampedTargetEp,
+            isMovie
+          }).catch(() => []),
+      resolveEpisodeSubtitles({
+        titles: allTitles,
+        episodeNumber: clampedTargetEp,
+        isMovie
+      }).catch(() => null)
+    ]);
 
     const episodes = [];
 
@@ -797,6 +805,8 @@ app.get('/api/anime/details/:id', async (req, res) => {
         number: i,
         title: resolvedEp?.title || streamEp?.title || `Episode ${i}`,
         thumbnail: resolvedEp?.thumbnail || streamEp?.thumbnail || anime.coverImage.large,
+        subtitleUrl: i === clampedTargetEp ? (servers.find(s => s.subtitleUrl)?.subtitleUrl || targetSubtitle?.proxyVttUrl || null) : null,
+        rawSubtitleUrl: i === clampedTargetEp ? (servers.find(s => s.rawSubtitleUrl)?.rawSubtitleUrl || targetSubtitle?.rawUrl || null) : null,
         servers
       });
     }
@@ -835,18 +845,30 @@ app.get('/api/proxy/subtitle', async (req, res) => {
       maxContentLength: 3 * 1024 * 1024
     });
     const body = String(upstream.data).replace(/^\uFEFF/, '');
-    const isVtt = body.trimStart().startsWith('WEBVTT');
-    const output = isVtt
-      ? body
-      : `WEBVTT\n\n${body.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')}\n`;
     res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
-    res.send(output);
+    res.send(srtToVtt(body));
   } catch (error) {
     res.status(502).send('Subtitle source is unavailable');
   } finally {
     upstream?.dispose?.();
+  }
+});
+
+// On-demand subtitle lookup for any title and episode
+app.get('/api/subtitles/search', async (req, res) => {
+  try {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    if (!title || !isWithinStringLimit(title, 200)) {
+      return res.status(400).json({ success: false, message: 'A valid title is required' });
+    }
+    const episode = parseBoundedInteger(req.query.episode, 1, 1500);
+    const isMovie = req.query.isMovie === '1' || req.query.format === 'MOVIE';
+    const subtitle = await resolveEpisodeSubtitles({ titles: [title], episodeNumber: episode, isMovie });
+    res.json({ success: true, subtitle });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Subtitle search failed', error: error.message });
   }
 });
 
@@ -955,9 +977,22 @@ async function resolveAnimeEmbedSource() {
   throw new Error('Anime source extraction is disabled. Only verified official in-site embeds are supported.');
 }
 
+// Convert SubRip (SRT) subtitles to WebVTT format (passes through existing WebVTT)
+function srtToVtt(text) {
+  const clean = String(text || '').replace(/^\uFEFF/, '');
+  if (clean.trimStart().startsWith('WEBVTT')) return clean;
+  const normalized = clean.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  const converted = normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+  return `WEBVTT\n\n${converted}\n`;
+}
+
 // Convert WebVTT subtitles to SubRip (SRT) format
 function vttToSrt(vttText) {
-  const lines = vttText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const clean = String(vttText || '').replace(/^\uFEFF/, '');
+  if (!clean.trimStart().startsWith('WEBVTT')) {
+    return clean;
+  }
+  const lines = clean.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const srtLines = [];
   let index = 1;
   let inHeader = true;
@@ -998,7 +1033,15 @@ app.get('/api/download/subtitle', async (req, res) => {
     let subtitleMediaUrl = req.query.subUrl || '';
     let embedUrl = rawUrl;
 
-    if (!subtitleMediaUrl) {
+    if (!subtitleMediaUrl && title) {
+      const cleanTitle = String(title).replace(/\s+Ep\s+\d+$/i, '').trim();
+      const found = await resolveEpisodeSubtitles({ titles: [cleanTitle], episodeNumber: Number(episode) || 1 }).catch(() => null);
+      if (found?.rawUrl) {
+        subtitleMediaUrl = found.rawUrl;
+      }
+    }
+
+    if (!subtitleMediaUrl && rawUrl) {
       const resolved = await resolveAnimeEmbedSource(rawUrl, episode);
       subtitleMediaUrl = resolved.subtitleUrl;
       embedUrl = resolved.embedUrl;
@@ -1030,7 +1073,7 @@ app.get('/api/download/subtitle', async (req, res) => {
     if (reqFormat === 'srt') {
       res.send(vttToSrt(subResp.data));
     } else {
-      res.send(subResp.data);
+      res.send(srtToVtt(subResp.data));
     }
   } catch (err) {
     console.error('Subtitle download proxy error:', err.message);
@@ -1052,33 +1095,50 @@ app.get('/api/download/resolve', async (req, res) => {
     const episode = req.query.episode || '1';
     const streamType = typeof req.query.streamType === 'string' ? req.query.streamType.toLowerCase() : '';
 
-    const isAnime = type === 'anime';
-    if (isAnime) {
-      return res.status(410).json({
-        success: false,
-        message: 'Anime downloads are disabled; playback is limited to verified official in-site embeds.'
-      });
-    }
     const ytMatch = videoUrl.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
     let videoId = ytMatch ? ytMatch[1] : (type === 'youtube' ? req.query.id : null);
     const isHlsSource = streamType === 'hls' || /\.m3u8(?:$|[?#])/i.test(videoUrl);
     const isDirectVideo = /\.(?:mp4|webm)(?:$|[?#])/i.test(videoUrl);
+    const rawSubParam = typeof req.query.subUrl === 'string' && /^https?:\/\//i.test(req.query.subUrl)
+      ? req.query.subUrl
+      : '';
+
+    const isAnime = type === 'anime';
+    const seriesTitle = (typeof req.query.seriesTitle === 'string' && req.query.seriesTitle.trim())
+      ? req.query.seriesTitle.trim()
+      : String(title).replace(/\s+Ep\s+\d+$/i, '').trim();
 
     let resolvedAnime = null;
     let subtitleUrl = null;
     let subtitleVttUrl = null;
+    let rawSubtitleSource = rawSubParam || null;
 
-    if (isAnime) {
-      try {
-        resolvedAnime = await resolveAnimeEmbedSource(videoUrl || req.query.id, episode);
-        if (resolvedAnime && resolvedAnime.subtitleUrl) {
-          const subParamUrl = resolvedAnime.embedUrl || videoUrl;
-          subtitleUrl = `/api/download/subtitle?url=${encodeURIComponent(subParamUrl)}&title=${encodeURIComponent(title)}&format=srt`;
-          subtitleVttUrl = `/api/download/subtitle?url=${encodeURIComponent(subParamUrl)}&title=${encodeURIComponent(title)}&format=vtt`;
-        }
-      } catch (aErr) {
-        console.warn('Anime stream pre-resolution:', aErr.message);
+    if (!rawSubtitleSource && seriesTitle) {
+      const subMatch = await resolveEpisodeSubtitles({
+        titles: [seriesTitle],
+        episodeNumber: Number(episode) || 1,
+        isMovie
+      }).catch(() => null);
+      if (subMatch?.rawUrl) {
+        rawSubtitleSource = subMatch.rawUrl;
       }
+    }
+
+    if (rawSubtitleSource) {
+      subtitleUrl = `/api/download/subtitle?subUrl=${encodeURIComponent(rawSubtitleSource)}&title=${encodeURIComponent(title)}&episode=${encodeURIComponent(episode)}&format=srt`;
+      subtitleVttUrl = `/api/download/subtitle?subUrl=${encodeURIComponent(rawSubtitleSource)}&title=${encodeURIComponent(title)}&episode=${encodeURIComponent(episode)}&format=vtt`;
+    }
+
+    if (isAnime && !videoId && !isDirectVideo && !isHlsSource && !subtitleUrl) {
+      return res.status(410).json({
+        success: false,
+        message: 'Downloads are available for direct MP4 streams, YouTube videos, and resolved subtitles.'
+      });
+    }
+
+    if (isAnime && !videoId && !isDirectVideo && !isHlsSource) {
+      // Only subtitles are downloadable when the video itself is an external embed.
+      resolutions = [];
     } else if (!videoId && !isDirectVideo && !isHlsSource) {
       // For YouTube cartoons/videos, search YouTube but filter out short clips
       try {
@@ -1185,7 +1245,7 @@ app.get('/api/download/resolve', async (req, res) => {
     // These inputs are passed through/remuxed at their source quality. Avoid
     // advertising invented resolutions for them; YouTube's resolver selects a
     // real video track for each quality option.
-    if (isAnime || (!videoId && (isDirectVideo || isHlsSource))) {
+    if ((isAnime && (isDirectVideo || isHlsSource)) || (!videoId && (isDirectVideo || isHlsSource))) {
       const originalVideo = resolutions.find(format => format.format === 'mp4');
       const audioOnly = resolutions.find(format => format.format === 'mp3');
       originalVideo.quality = 'original';
@@ -1198,7 +1258,7 @@ app.get('/api/download/resolve', async (req, res) => {
       resolutions = [originalVideo, audioOnly].filter(Boolean);
     }
 
-    // Add dedicated subtitle download option row
+    // Add dedicated subtitle download option rows (.srt and .vtt)
     if (subtitleUrl) {
       resolutions.push({
         quality: 'English Subtitles',
@@ -1211,9 +1271,25 @@ app.get('/api/download/resolve', async (req, res) => {
         bitrate: 'UTF-8 SRT',
         recommended: false,
         directUrl: subtitleUrl,
-        externalUrl: resolvedAnime?.subtitleUrl || null,
+        externalUrl: rawSubtitleSource || resolvedAnime?.subtitleUrl || null,
         subtitleUrl: subtitleUrl
       });
+      if (subtitleVttUrl) {
+        resolutions.push({
+          quality: 'English Subtitles VTT',
+          format: 'vtt',
+          name: 'English Subtitles (.vtt)',
+          badge: 'WEBVTT',
+          badgeType: 'sub',
+          size: '~45 KB',
+          resolution: 'Web Captions',
+          bitrate: 'UTF-8 VTT',
+          recommended: false,
+          directUrl: subtitleVttUrl,
+          externalUrl: rawSubtitleSource || null,
+          subtitleUrl: subtitleVttUrl
+        });
+      }
     }
 
     // Dedicated fast mirrors & helper links
@@ -1402,10 +1478,17 @@ app.get('/api/download/file', async (req, res) => {
       return res.status(400).send('Unsupported download format');
     }
 
-    const isAnime = type === 'anime';
+    const ytFileMatch = fileUrl.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
+    if (!videoId && ytFileMatch) {
+      videoId = ytFileMatch[1];
+    }
+    const isDirectFile = /\.(?:mp4|webm)(?:$|[?#])/i.test(fileUrl);
+    const isHlsFile = (typeof req.query.streamType === 'string' && req.query.streamType.toLowerCase() === 'hls') ||
+      /\.m3u8(?:$|[?#])/i.test(fileUrl);
+    const isAnime = type === 'anime' && !videoId && !isDirectFile && !isHlsFile;
     if (isAnime) {
       return res.status(410).send(
-        'Anime downloads are disabled; playback is limited to verified official in-site embeds.'
+        'Direct downloads are available for MP4 streams, YouTube videos, and subtitle tracks.'
       );
     }
 
@@ -1683,7 +1766,21 @@ app.get('/api/download/file', async (req, res) => {
         ffmpeg.stdout.on('error', () => {});
         ffmpeg.on('error', (err) => {
           console.error('ffmpeg spawn error:', err.message);
-          if (!res.headersSent) videoStream.pipe(res);
+          try { videoStream.destroy(); audioStream.destroy(); } catch (_) {}
+          if (!res.headersSent) {
+            const prog = info.formats.find(f => f.hasVideo && f.hasAudio);
+            if (prog) {
+              const progStream = ytdl.download(targetId, { filter: f => f.itag === prog.itag });
+              res.once('close', () => {
+                if (!res.writableEnded) {
+                  try { progStream.destroy(); } catch (_) {}
+                }
+              });
+              progStream.pipe(res);
+              return;
+            }
+            res.status(503).send('FFmpeg is required to merge high-resolution YouTube streams');
+          }
         });
 
         res.once('close', () => {

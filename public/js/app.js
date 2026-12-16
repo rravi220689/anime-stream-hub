@@ -1125,6 +1125,8 @@ class AnimeStreamApp {
       }
 
       epData.servers = merged;
+      epData.subtitleUrl = merged.find(s => s.subtitleUrl)?.subtitleUrl || epData.subtitleUrl || null;
+      epData.rawSubtitleUrl = merged.find(s => s.rawSubtitleUrl)?.rawSubtitleUrl || epData.rawSubtitleUrl || null;
       this.currentServerIndex = 0;
       this.loadStreamForCurrentEpisode();
     } catch (error) {
@@ -1226,6 +1228,16 @@ class AnimeStreamApp {
     this.nativeVideo.querySelectorAll('track').forEach(track => track.remove());
     this.nativeVideo.load();
 
+    const enableTextTracks = () => {
+      try {
+        const tracks = this.nativeVideo.textTracks;
+        if (tracks) {
+          for (let i = 0; i < tracks.length; i += 1) {
+            tracks[i].mode = 'showing';
+          }
+        }
+      } catch (_) {}
+    };
     if (subtitleUrl) {
       const track = document.createElement('track');
       track.kind = 'subtitles';
@@ -1234,6 +1246,10 @@ class AnimeStreamApp {
       track.src = subtitleUrl;
       track.default = true;
       this.nativeVideo.appendChild(track);
+      try {
+        if (track.track) track.track.mode = 'showing';
+      } catch (_) {}
+      enableTextTracks();
     }
 
     const onReady = () => {
@@ -1321,6 +1337,16 @@ class AnimeStreamApp {
     this.nativeVideo.removeAttribute('src');
     this.nativeVideo.querySelectorAll('track').forEach(track => track.remove());
     this.nativeVideo.load();
+    const enableTextTracks = () => {
+      try {
+        const tracks = this.nativeVideo.textTracks;
+        if (tracks) {
+          for (let i = 0; i < tracks.length; i += 1) {
+            tracks[i].mode = 'showing';
+          }
+        }
+      } catch (_) {}
+    };
     if (subtitleUrl) {
       const track = document.createElement('track');
       track.kind = 'subtitles';
@@ -1329,6 +1355,10 @@ class AnimeStreamApp {
       track.src = subtitleUrl;
       track.default = true;
       this.nativeVideo.appendChild(track);
+      try {
+        if (track.track) track.track.mode = 'showing';
+      } catch (_) {}
+      enableTextTracks();
     }
     const originalUrl = new URL(videoUrl, window.location.origin).href;
     const parsedOriginal = new URL(originalUrl);
@@ -1344,9 +1374,14 @@ class AnimeStreamApp {
       this.nativeVideo.load();
       return true;
     };
+    this.nativeVideo.onloadedmetadata = () => {
+      if (requestId !== this.streamRequestId) return;
+      enableTextTracks();
+    };
     this.nativeVideo.oncanplay = () => {
       if (requestId !== this.streamRequestId) return;
       if (this.loadTimeout) clearTimeout(this.loadTimeout);
+      enableTextTracks();
       this.showPlayerLoading(false);
       this.nativeVideo.play().catch(() => {
         this.showToast('Video is ready. Press Play to start.', 'play');
@@ -1640,22 +1675,10 @@ class AnimeStreamApp {
       return;
     }
 
-    if (selectedServer?.type === 'official-youtube-playlist' &&
-        /^[\w-]{10,}$/.test(selectedServer.playlistId || '')) {
-      dlSub.textContent = `${epText} • Official YouTube player`;
-      if (filterBar) filterBar.classList.add('hidden');
-      optionsList.innerHTML = `
-        <div class="download-unavailable">
-          <p>This episode is hosted by an official YouTube channel. Downloads are not provided by this site.</p>
-          <p>Use the in-site player when the upload permits embedding. No external playback fallback is offered.</p>
-        </div>
-      `;
-      this.renderIcons();
-      return;
-    }
-
     try {
       let streamUrl = '';
+      let resolvedStreamType = item.streamType || '';
+      let rawSubUrl = selectedServer?.rawSubtitleUrl || selectedEpisode?.rawSubtitleUrl || '';
       if (item.type === 'direct') {
         streamUrl = item.videoUrl || '';
       } else if (item.type === 'youtube') {
@@ -1663,19 +1686,32 @@ class AnimeStreamApp {
       } else if (isAnime) {
         const epData = item.episodesList?.[this.currentEpisode - 1];
         const srv = epData?.servers?.[this.currentServerIndex] || epData?.servers?.[0];
-        streamUrl = srv?.url || '';
+        if (srv?.type === 'direct' || srv?.type === 'hls') {
+          streamUrl = srv.url || '';
+          resolvedStreamType = srv.type;
+        } else if (srv?.type === 'youtube') {
+          streamUrl = srv.watchUrl || srv.url || '';
+        } else if (srv?.type === 'official-youtube-playlist') {
+          const ytSrv = (epData?.servers || []).find(s => s?.type === 'youtube' && s.youtubeId);
+          streamUrl = ytSrv ? (ytSrv.watchUrl || ytSrv.url || '') : '';
+        } else {
+          streamUrl = srv?.url || '';
+        }
+        if (!rawSubUrl) rawSubUrl = srv?.rawSubtitleUrl || epData?.rawSubtitleUrl || '';
       }
 
       const params = new URLSearchParams({
         url: streamUrl,
         title: title + (isAnime ? ` Ep ${this.currentEpisode}` : ''),
+        seriesTitle: title,
         duration: cleanDuration,
         type: item.type,
-        streamType: item.streamType || '',
+        streamType: resolvedStreamType,
         referer: window.location.origin + '/',
         id: item.id || '',
         episode: isAnime ? this.currentEpisode : 1
       });
+      if (rawSubUrl) params.set('subUrl', rawSubUrl);
 
       const res = await fetch(`/api/download/resolve?${params.toString()}`);
       const data = await res.json();
