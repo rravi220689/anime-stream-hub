@@ -8,15 +8,20 @@ const https = require('https');
 const dotenv = require('dotenv');
 const { spawn } = require('child_process');
 const { Ytdl } = require('@distube/ytdl-core');
-const { ANIME } = require('@consumet/extensions');
 const { BoundedCache } = require('./lib/bounded-cache');
 const { isWithinStringLimit, parseBoundedInteger } = require('./lib/request-limits');
 const { safeGet } = require('./lib/safe-fetch');
 const { makeProxyUrl, rewriteHlsManifest } = require('./lib/hls-manifest');
 const {
   TMS_CHANNEL_URL,
+  OFFICIAL_YOUTUBE_PLAYLISTS,
   buildPlaylistLoadOptions
 } = require('./lib/official-youtube');
+const {
+  REFRESH_INTERVAL_MS: OFFICIAL_PLAYLIST_REFRESH_INTERVAL_MS,
+  refreshOfficialPlaylistIndex,
+  getOfficialPlaylistsForAnime
+} = require('./lib/official-playlist-discovery');
 const {
   getOfficialFreeCatalog,
   fetchPlaylistEpisodes,
@@ -28,6 +33,7 @@ const {
 } = require('./lib/multi-source-resolver');
 const { getOfficialWatchLink } = require('./lib/official-watch-link');
 const { getOfficialCatalogLinks } = require('./lib/official-catalog-links');
+const { buildOfficialEpisodeSources } = require('./lib/official-episode-sources');
 
 dotenv.config();
 
@@ -661,8 +667,18 @@ app.get('/api/anime/details/:id', async (req, res) => {
       ...(anime.synonyms || [])
     ].filter(Boolean);
 
-    const officialMatches = await findMatchingOfficialPlaylists(anime).catch(() => []);
-    const primaryMatch = officialMatches[0] || null;
+    const [officialMatches, officialPlaylists] = await Promise.all([
+      findMatchingOfficialPlaylists(anime).catch(() => []),
+      getOfficialPlaylistsForAnime(anime).catch(() => [])
+    ]);
+    const primaryMatch = officialMatches[0] || (officialPlaylists[0]
+      ? {
+          playlistId: officialPlaylists[0].playlistId,
+          channel: officialPlaylists[0].channel || 'Official YouTube',
+          language: 'Official Free',
+          firstVideoId: ''
+        }
+      : null);
     let resolvedOfficialEpisodes = [];
     if (primaryMatch) {
       try {
@@ -722,7 +738,7 @@ app.get('/api/anime/details/:id', async (req, res) => {
         });
       } else if (i === clampedTargetEp && targetInternetServers.length > 0) {
         servers.push(...targetInternetServers);
-      } else if (!resolvedEp && !officialMatches.length) {
+      } else if (!resolvedEp && !officialMatches.length && !officialPlaylists.length) {
         servers.push({
           name: 'Auto-Find Episode Stream (Internet Sources)',
           type: 'auto-resolve',
@@ -730,7 +746,14 @@ app.get('/api/anime/details/:id', async (req, res) => {
         });
       }
 
+      const seenPlaylistIds = new Set();
+      for (const srv of buildOfficialEpisodeSources({ anime, episodeNumber: i, officialPlaylists })) {
+        seenPlaylistIds.add(srv.playlistId);
+        servers.push(srv);
+      }
       for (const match of officialMatches) {
+        if (seenPlaylistIds.has(match.playlistId)) continue;
+        seenPlaylistIds.add(match.playlistId);
         servers.push({
           name: `Official Playlist: ${match.channel} (${match.language})`,
           type: 'official-youtube-playlist',
@@ -760,7 +783,7 @@ app.get('/api/anime/details/:id', async (req, res) => {
         });
       }
 
-      if (!officialMatches.length && !officialWatchLink && (i !== clampedTargetEp || targetInternetServers.length === 0)) {
+      if (!officialMatches.length && !officialPlaylists.length && !officialWatchLink && (i !== clampedTargetEp || targetInternetServers.length === 0)) {
         servers.push({
           name: 'Official Watch Guide (JustWatch)',
           type: 'official-external',
@@ -790,42 +813,12 @@ app.get('/api/anime/details/:id', async (req, res) => {
   }
 });
 
-// 6b. Stream resolver endpoint for native ExoPlayer playback (fast sub-second loading)
-app.get('/api/anime/stream', async (req, res) => {
-  try {
-    const id = req.query.id;
-    const episode = Number.parseInt(req.query.episode, 10) || 1;
-    if (!/^\d+$/.test(String(id || ''))) {
-      return res.status(400).json({ success: false, message: 'A numeric anime id is required' });
-    }
-    if (episode < 1 || episode > 1500) {
-      return res.status(400).json({ success: false, message: 'Episode must be between 1 and 1500' });
-    }
-    const resolved = await resolveAnimeEmbedSource(id, episode);
-    const isHls = /\.m3u8(?:$|[?#])/i.test(resolved.masterM3u8Url);
-    const proxyStreamUrl = isHls
-      ? `/api/proxy/hls/master.m3u8?url=${encodeURIComponent(resolved.masterM3u8Url)}&referer=${encodeURIComponent(resolved.embedUrl)}`
-      : makeProxyUrl(resolved.masterM3u8Url, resolved.embedUrl);
-    const streamPath = new URL(resolved.masterM3u8Url).pathname.toLowerCase();
-    const mimeType = isHls
-      ? 'application/x-mpegURL'
-      : (streamPath.endsWith('.webm') ? 'video/webm' : 'video/mp4');
-    const proxySubUrl = resolved.subtitleUrl
-      ? `/api/proxy/subtitle?url=${encodeURIComponent(resolved.subtitleUrl)}&referer=${encodeURIComponent(resolved.embedUrl)}`
-      : null;
-    res.json({
-      success: true,
-      streamUrl: proxyStreamUrl,
-      streamType: isHls ? 'hls' : 'direct',
-      mimeType,
-      subtitleUrl: proxySubUrl,
-      tracks: resolved.tracks,
-      embedUrl: resolved.embedUrl
-    });
-  } catch (err) {
-    console.error('Anime stream resolution failed:', err.message);
-    res.status(500).json({ success: false, message: 'Stream resolution failed', error: err.message });
-  }
+// Legacy anime source extraction is disabled; only verified official embeds remain.
+app.get('/api/anime/stream', (req, res) => {
+  res.status(410).json({
+    success: false,
+    message: 'Anime source extraction is disabled. Only verified official in-site embeds are supported.'
+  });
 });
 
 app.get('/api/proxy/subtitle', async (req, res) => {
@@ -935,216 +928,30 @@ function calculateFileSizes(durationStr, isMovie = false) {
   };
 }
 
-// Helper to extract animeembed URL from various query formats
-function extractAnimeEmbedUrl(rawUrl, id, episode = 1) {
-  if (rawUrl && typeof rawUrl === 'string' && rawUrl.includes('animeembed.com/embed/')) {
-    return rawUrl;
-  }
-  const cleanId = id || (rawUrl && typeof rawUrl === 'string' && rawUrl.match(/(?:ani|mal)\/(\d+)/)?.[1]);
-  const ep = episode || (rawUrl && typeof rawUrl === 'string' && rawUrl.match(/\/(\d+)(?:\?|$)/)?.[1]) || 1;
-  if (cleanId) {
-    return `https://animeembed.com/embed/ani/${cleanId}/${ep}?accent=6366f1`;
-  }
-  return null;
-}
-
-// Shared browser headers for AnimeEmbed Cloudflare bypass
-function getAnimeBrowserHeaders(referer = 'https://animeembed.com/') {
-  let ref = 'https://animeembed.com/';
+// Shared request headers for permitted media and subtitle sources.
+function getAnimeBrowserHeaders(referer = '') {
+  let ref = '';
   try {
     const candidate = new URL(referer);
     if (['http:', 'https:'].includes(candidate.protocol) && !candidate.username && !candidate.password) {
       ref = candidate.href;
     }
   } catch (_) {}
-  const origin = new URL(ref).origin;
-  return {
+  const headers = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-    'Referer': ref,
-    'Origin': origin,
     'Accept': '*/*',
-    'Sec-Ch-Ua': '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-    'Sec-Ch-Ua-Mobile': '?0',
-    'Sec-Ch-Ua-Platform': '"Windows"',
-    'Sec-Fetch-Dest': 'empty',
-    'Sec-Fetch-Mode': 'cors',
-    'Sec-Fetch-Site': 'same-origin',
     'Accept-Language': 'en-US,en;q=0.9',
     'Connection': 'keep-alive'
   };
+  if (ref) {
+    headers.Referer = ref;
+    headers.Origin = new URL(ref).origin;
+  }
+  return headers;
 }
 
-function normalizeAnimeTitle(value) {
-  return String(value || '')
-    .toLowerCase()
-    .replace(/\b\d+(?:st|nd|rd|th)?\s+season\b/g, ' ')
-    .replace(/\b(the|season|part|cour|tv)\b/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-    .replace(/\s+/g, ' ');
-}
-
-function titleMatchScore(candidate, titles) {
-  const candidateTitle = normalizeAnimeTitle(candidate);
-  if (!candidateTitle) return 0;
-  return Math.max(...titles.map(title => {
-    const target = normalizeAnimeTitle(title);
-    if (!target) return 0;
-    if (candidateTitle === target) return 100;
-    if (candidateTitle.startsWith(target) || target.startsWith(candidateTitle)) return 85;
-    if (candidateTitle.includes(target) || target.includes(candidateTitle)) return 70;
-    return 0;
-  }), 0);
-}
-
-async function resolveFromAnimeProvider(Provider, animeId, episodeNumber, titles) {
-  const provider = new Provider();
-  if (provider.client?.defaults) provider.client.defaults.timeout = 8000;
-
-  const search = await provider.search(titles.find(Boolean));
-  const matches = (search.results || [])
-    .map(result => ({
-      result,
-      score: titleMatchScore(
-        typeof result.title === 'string' ? result.title : result.title?.english || result.title?.romaji,
-        titles
-      )
-    }))
-    .filter(match => match.score >= 70)
-    .sort((a, b) => b.score - a.score);
-
-  if (!matches.length) throw new Error(`${provider.name} did not find a matching title`);
-  const info = await provider.fetchAnimeInfo(matches[0].result.id);
-  const episode = (info.episodes || []).find(item => Number(item.number) === episodeNumber);
-  if (!episode) throw new Error(`${provider.name} has no episode ${episodeNumber}`);
-
-  const source = await provider.fetchEpisodeSources(episode.id);
-  const sourceList = Array.isArray(source.sources) ? source.sources : [];
-  const selected = sourceList.find(item => item.isM3U8 || /\.m3u8(?:$|[?#])/i.test(item.url || '')) ||
-    sourceList.find(item => !item.isDASH) ||
-    sourceList[0];
-  if (!selected?.url) throw new Error(`${provider.name} returned no playable source`);
-
-  const englishSubtitle = (source.subtitles || []).find(track =>
-    /english|\ben\b/i.test(track.lang || '')
-  );
-  const referer = source.headers?.Referer || source.embedURL || info.url || 'https://hianime.to/';
-
-  return {
-    embedUrl: referer,
-    session: null,
-    masterM3u8Url: selected.url,
-    subtitlePath: englishSubtitle?.url || null,
-    subtitleUrl: englishSubtitle?.url || null,
-    tracks: source.subtitles || [],
-    provider: provider.name
-  };
-}
-
-async function resolveAnimeViaFallbackProvider(animeId, episodeNumber) {
-  const query = `query ($id: Int) {
-    Media(id: $id, type: ANIME) {
-      title { english romaji native userPreferred }
-      synonyms
-    }
-  }`;
-  const data = await fetchAniList(query, { id: Number(animeId) });
-  const media = data.Media;
-  if (!media) throw new Error('Anime title was not found in AniList');
-
-  const titles = [
-    media.title?.english,
-    media.title?.romaji,
-    media.title?.native,
-    media.title?.userPreferred,
-    ...(media.synonyms || [])
-  ].filter(Boolean);
-
-  const failures = [];
-  for (const Provider of [ANIME.Hianime, ANIME.AnimePahe]) {
-    try {
-      return await resolveFromAnimeProvider(Provider, animeId, episodeNumber, titles);
-    } catch (error) {
-      failures.push(`${Provider.name}: ${error.message}`);
-    }
-  }
-  throw new Error(failures.join('; ') || 'No anime streaming provider is available');
-}
-
-// Resolve the preferred providers first, then retain AnimeEmbed as a final
-// compatibility fallback for existing clients and saved links.
-async function resolveAnimeEmbedSource(embedUrlOrId, epNum = 1) {
-  const requestedId = typeof embedUrlOrId === 'string'
-    ? (embedUrlOrId.match(/(?:ani|mal)\/(\d+)/)?.[1] || (/^\d+$/.test(embedUrlOrId) ? embedUrlOrId : null))
-    : null;
-  if (requestedId) {
-    try {
-      return await resolveAnimeViaFallbackProvider(requestedId, Number(epNum) || 1);
-    } catch (error) {
-      console.warn('Primary anime providers unavailable; trying AnimeEmbed:', error.message);
-    }
-  }
-
-  const embedUrl = extractAnimeEmbedUrl(embedUrlOrId, embedUrlOrId, epNum) ||
-    (typeof embedUrlOrId === 'string' && embedUrlOrId.startsWith('http') ? embedUrlOrId : `https://animeembed.com/embed/ani/${embedUrlOrId}/${epNum}?accent=6366f1`);
-
-  const pageResp = await safeGet(embedUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-    },
-    responseType: 'text',
-    timeout: 9000,
-    maxContentLength: 5 * 1024 * 1024
-  });
-
-  const pageHtml = pageResp.data;
-  pageResp.dispose();
-  const configMatch = pageHtml.match(/<script type="application\/json" id="config">(.*?)<\/script>/s);
-  if (!configMatch) {
-    throw new Error('Anime embed configuration not found');
-  }
-
-  const config = JSON.parse(configMatch[1]);
-  const session = config.session;
-  if (!session) {
-    throw new Error('Session token not found in config');
-  }
-
-  const browserHeaders = getAnimeBrowserHeaders(embedUrl);
-
-  const sourceUrl = new URL('/internal/source', 'https://animeembed.com');
-  sourceUrl.searchParams.set('session', session);
-  sourceUrl.searchParams.set('server', '1');
-  const srcResp = await safeGet(sourceUrl.href, {
-    headers: browserHeaders,
-    timeout: 9000,
-    maxContentLength: 2 * 1024 * 1024
-  });
-
-  const sourceData = srcResp.data;
-  srcResp.dispose();
-  const masterPath = sourceData.source;
-  if (!masterPath) {
-    throw new Error('No video stream source returned');
-  }
-
-  let subtitlePath = null;
-  if (Array.isArray(sourceData.tracks)) {
-    const engTrack = sourceData.tracks.find(t => (t.label && t.label.toLowerCase().includes('english')) || (t.file && t.file.toLowerCase().includes('eng'))) || sourceData.tracks[0];
-    if (engTrack && engTrack.file) {
-      subtitlePath = engTrack.file;
-    }
-  }
-
-  return {
-    embedUrl,
-    session,
-    masterM3u8Url: new URL(masterPath, 'https://animeembed.com/').href,
-    subtitlePath,
-    subtitleUrl: subtitlePath ? new URL(subtitlePath, 'https://animeembed.com/').href : null,
-    tracks: sourceData.tracks || []
-  };
+async function resolveAnimeEmbedSource() {
+  throw new Error('Anime source extraction is disabled. Only verified official in-site embeds are supported.');
 }
 
 // Convert WebVTT subtitles to SubRip (SRT) format
@@ -1244,11 +1051,15 @@ app.get('/api/download/resolve', async (req, res) => {
     const episode = req.query.episode || '1';
     const streamType = typeof req.query.streamType === 'string' ? req.query.streamType.toLowerCase() : '';
 
-    const safeTitle = encodeURIComponent(title.replace(/[^a-zA-Z0-9 _-]/g, '').trim());
-
+    const isAnime = type === 'anime';
+    if (isAnime) {
+      return res.status(410).json({
+        success: false,
+        message: 'Anime downloads are disabled; playback is limited to verified official in-site embeds.'
+      });
+    }
     const ytMatch = videoUrl.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
     let videoId = ytMatch ? ytMatch[1] : (type === 'youtube' ? req.query.id : null);
-    const isAnime = !videoId && (type === 'anime' || videoUrl.includes('animeembed.com') || videoUrl.includes('/embed/ani/'));
     const isHlsSource = streamType === 'hls' || /\.m3u8(?:$|[?#])/i.test(videoUrl);
     const isDirectVideo = /\.(?:mp4|webm)(?:$|[?#])/i.test(videoUrl);
 
@@ -1413,13 +1224,6 @@ app.get('/api/download/resolve', async (req, res) => {
         { name: 'SaveFrom Video Hub', url: `https://en.savefrom.net/1-youtube-video-downloader-4vA/?url=https://youtube.com/watch?v=${videoId}`, note: 'Direct Mobile Downloads' }
       );
     }
-    if (isAnime) {
-      mirrors.push(
-        { name: 'AnimePahe Download Portal', url: `https://anitaku.to/search.html?keyword=${safeTitle}`, note: '720p & 1080p Direct Mirrors' },
-        { name: 'Gogoanime Direct Server', url: `https://anitaku.to/search.html?keyword=${safeTitle}`, note: 'Episode Download Mirror' }
-      );
-    }
-
     const subtitlesList = [];
     if (subtitleUrl) {
       subtitlesList.push({
@@ -1597,11 +1401,12 @@ app.get('/api/download/file', async (req, res) => {
       return res.status(400).send('Unsupported download format');
     }
 
-    const ytFileMatch = fileUrl.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
-    if (!videoId && ytFileMatch) {
-      videoId = ytFileMatch[1];
+    const isAnime = type === 'anime';
+    if (isAnime) {
+      return res.status(410).send(
+        'Anime downloads are disabled; playback is limited to verified official in-site embeds.'
+      );
     }
-    const isAnime = !videoId && (type === 'anime' || fileUrl.includes('animeembed.com') || fileUrl.includes('/embed/ani/'));
 
     const cleanName = title.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 80) || 'video';
     const cleanQuality = quality.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'default';
@@ -2082,6 +1887,16 @@ app.use((req, res) => {
 });
 
 // Start Server
+refreshOfficialPlaylistIndex().catch(error => {
+  console.warn('Initial official playlist discovery failed:', error.message);
+});
+const officialPlaylistRefreshTimer = setInterval(() => {
+  refreshOfficialPlaylistIndex().catch(error => {
+    console.warn('Scheduled official playlist discovery failed:', error.message);
+  });
+}, OFFICIAL_PLAYLIST_REFRESH_INTERVAL_MS);
+officialPlaylistRefreshTimer.unref();
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`AnimeStreamHub Server running on http://localhost:${PORT}`);
 });
