@@ -199,6 +199,8 @@ class AnimeStreamApp {
     if (tab === 'youtube') {
       this.directorySection.classList.add('hidden');
       this.paginationBar.classList.add('hidden');
+      document.querySelector('.category-bar').classList.add('hidden');
+      document.querySelector('.section-heading-row').classList.add('hidden');
       this.showYouTubeHub();
       return;
     }
@@ -388,7 +390,7 @@ class AnimeStreamApp {
 
     items.forEach(item => {
       const card = document.createElement('div');
-      const isVideo = item.type === 'youtube' || item.streamType === 'direct';
+      const isVideo = item.type === 'youtube' || item.streamType === 'direct' || item.streamType === 'hls';
       card.className = `media-card ${isVideo ? 'is-video' : ''}`;
 
       const title = item.title?.english || item.title?.romaji || item.title || 'Untitled';
@@ -476,7 +478,7 @@ class AnimeStreamApp {
     }
 
     try {
-      const res = await fetch(`/api/anime/details/${id}`);
+      const res = await fetch(`/api/anime/details/${id}?episode=${encodeURIComponent(episodeNumber)}`);
       const json = await res.json();
       if (requestId !== this.streamRequestId) return;
       if (!json.success || !json.data) throw new Error('Details not available');
@@ -512,35 +514,76 @@ class AnimeStreamApp {
   }
 
   // 1b. Play Official Free YouTube Full-Episode Series In-Site
-  playOfficialPlaylistSeries(item) {
+  async playOfficialPlaylistSeries(item) {
     this.cancelStreamResolution();
+    const requestId = ++this.streamRequestId;
     this.stopOfficialPlaylistPlayer();
     this.hideOfficialExternalWatch();
-    const totalEpisodes = item.episodes || 12;
+    this.showPlayerLoading(true);
+    this.playerSection.classList.remove('hidden');
+    this.scrollToPlayer();
+
+    let resolvedEpisodes = [];
+    try {
+      const qs = item.firstVideoId ? `?firstVideoId=${encodeURIComponent(item.firstVideoId)}` : '';
+      const res = await fetch(`/api/anime/official-playlist/${encodeURIComponent(item.playlistId)}${qs}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          resolvedEpisodes = json.data;
+        }
+      }
+    } catch (err) {
+      console.warn('Could not pre-load playlist episodes:', err);
+    }
+    if (requestId !== this.streamRequestId) return;
+
+    const resolvedByNumber = new Map();
+    for (const ep of resolvedEpisodes) {
+      if (!resolvedByNumber.has(ep.number)) resolvedByNumber.set(ep.number, ep);
+    }
+
+    const totalEpisodes = Math.max(item.episodes || 0, resolvedEpisodes.length, 1);
     const episodesList = Array.from({ length: totalEpisodes }, (_, idx) => {
       const epNum = idx + 1;
+      const resolvedEp = resolvedByNumber.get(epNum) || resolvedEpisodes[idx] || null;
+      const servers = [];
+
+      if (resolvedEp) {
+        servers.push({
+          name: `Official Episode (${item.channel || 'YouTube'})`,
+          type: 'youtube',
+          url: resolvedEp.embedUrl,
+          youtubeId: resolvedEp.videoId,
+          watchUrl: resolvedEp.watchUrl
+        });
+      }
+
+      servers.push(
+        {
+          name: `Official Playlist: ${item.title}`,
+          type: 'official-youtube-playlist',
+          playlistId: item.playlistId,
+          playlistOptions: {
+            listType: 'playlist',
+            list: item.playlistId,
+            index: idx
+          },
+          officialUrl: item.officialUrl
+        },
+        {
+          name: 'Open Playlist on YouTube',
+          type: 'official-external',
+          site: 'YouTube',
+          url: item.officialUrl
+        }
+      );
+
       return {
         number: epNum,
-        title: `Episode ${epNum}`,
-        servers: [
-          {
-            name: `Official YouTube: ${item.title}`,
-            type: 'official-youtube-playlist',
-            playlistId: item.playlistId,
-            playlistOptions: {
-              listType: 'playlist',
-              list: item.playlistId,
-              index: idx
-            },
-            officialUrl: item.officialUrl
-          },
-          {
-            name: 'Open Playlist on YouTube',
-            type: 'official-external',
-            site: 'YouTube',
-            url: item.officialUrl
-          }
-        ]
+        title: resolvedEp?.title || `Episode ${epNum}`,
+        thumbnail: resolvedEp?.thumbnail || item.thumbnail || '',
+        servers
       };
     });
 
@@ -548,7 +591,7 @@ class AnimeStreamApp {
       type: 'anime',
       id: item.id,
       title: item.title,
-      poster: item.thumbnail || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=600',
+      poster: item.thumbnail || resolvedEpisodes[0]?.thumbnail || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=600',
       episodesList,
       totalEpisodes,
       genres: ['Free Official'],
@@ -558,8 +601,6 @@ class AnimeStreamApp {
     this.currentEpisode = 1;
     this.currentServerIndex = 0;
 
-    this.playerSection.classList.remove('hidden');
-    this.scrollToPlayer();
     this.renderPlayerMeta();
     this.renderEpisodeGrid();
     this.renderExternalMirrors();
@@ -663,17 +704,20 @@ class AnimeStreamApp {
 
     this.externalMirrorsRow.classList.remove('hidden');
     this.externalMirrorsList.innerHTML = `
-      ${mirrors.justwatch ? `<a href="${mirrors.justwatch}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="search"></i> Find legal availability</a>` : ''}
-      ${mirrors.tubi ? `<a href="${mirrors.tubi}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Search Tubi</a>` : ''}
-      ${mirrors.pluto ? `<a href="${mirrors.pluto}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> Pluto TV Anime</a>` : ''}
-      ${mirrors.retrocrush ? `<a href="${mirrors.retrocrush}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="film"></i> RetroCrush Free</a>` : ''}
-      ${mirrors.plex ? `<a href="${mirrors.plex}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Plex Free Anime</a>` : ''}
-      ${mirrors.tencent ? `<a href="${mirrors.tencent}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn">Search Tencent Video</a>` : ''}
-      ${mirrors.tms ? `<a href="${mirrors.tms}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> TMS Official Episodes</a>` : ''}
+      ${mirrors.mxPlayer ? `<a href="${mirrors.mxPlayer}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Amazon MX Player (Free India)</a>` : ''}
+      ${mirrors.crunchyroll ? `<a href="${mirrors.crunchyroll}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> Crunchyroll (India)</a>` : ''}
+      ${mirrors.jioHotstar ? `<a href="${mirrors.jioHotstar}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> JioHotstar (India)</a>` : ''}
       ${mirrors.museIndia ? `<a href="${mirrors.museIndia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Muse India</a>` : ''}
       ${mirrors.aniOneIndia ? `<a href="${mirrors.aniOneIndia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Ani-One India</a>` : ''}
       ${mirrors.museAsia ? `<a href="${mirrors.museAsia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Muse Asia</a>` : ''}
       ${mirrors.aniOneAsia ? `<a href="${mirrors.aniOneAsia}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> Ani-One Asia</a>` : ''}
+      ${mirrors.tms ? `<a href="${mirrors.tms}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="youtube"></i> TMS Official</a>` : ''}
+      ${mirrors.plex ? `<a href="${mirrors.plex}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="play-circle"></i> Plex Free Anime</a>` : ''}
+      ${mirrors.retrocrush ? `<a href="${mirrors.retrocrush}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="film"></i> RetroCrush Free</a>` : ''}
+      ${mirrors.archiveOrg ? `<a href="${mirrors.archiveOrg}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="archive"></i> Internet Archive</a>` : ''}
+      ${mirrors.pluto ? `<a href="${mirrors.pluto}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="tv"></i> Pluto TV Anime</a>` : ''}
+      ${mirrors.tencent ? `<a href="${mirrors.tencent}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn">Search Tencent Video</a>` : ''}
+      ${mirrors.justwatch ? `<a href="${mirrors.justwatch}" target="_blank" rel="noopener noreferrer" class="mirror-link-btn"><i data-lucide="search"></i> JustWatch India</a>` : ''}
     `;
     this.renderIcons();
   }
@@ -760,6 +804,8 @@ class AnimeStreamApp {
             controls: 1,
             playsinline: 1,
             rel: 0,
+            cc_load_policy: 1,
+            cc_lang_pref: 'en',
             origin: window.location.origin
           },
           events: {
@@ -874,7 +920,7 @@ class AnimeStreamApp {
       : null;
     const streamUrl = currentServer?.type === 'official-youtube-playlist'
       ? `https://www.youtube.com/playlist?list=${encodeURIComponent(currentServer.playlistId)}`
-      : (fallbackServer?.url || currentServer?.url || this.embedIframe.src || this.currentItem.videoUrl);
+      : (currentServer?.watchUrl || fallbackServer?.url || currentServer?.url || this.embedIframe.src || this.currentItem.videoUrl);
     if (streamUrl) {
       window.open(streamUrl, '_blank', 'noopener,noreferrer');
       this.showToast('Opened stream in external player', 'external-link');
@@ -937,15 +983,12 @@ class AnimeStreamApp {
       this.nativeVideo.removeAttribute('src');
       this.nativeVideo.load();
       this.loadOfficialPlaylist(selectedServer, requestId);
-    } else if (selectedServer.type === 'resolved-hls' ||
-        (this.currentItem.type === 'anime' && selectedServer.type === 'embed')) {
+    } else if (selectedServer.type === 'auto-resolve') {
       this.stopOfficialPlaylistPlayer();
-      // Anime provider pages commonly block iframe embedding. Resolve legacy
-      // embed-server entries through the same in-site native player instead.
-      const streamUrl = selectedServer.type === 'resolved-hls'
-        ? selectedServer.url
-        : `/api/anime/stream?id=${encodeURIComponent(this.currentItem.id)}&episode=${this.currentEpisode}`;
-      this.loadResolvedAnimeStream(streamUrl, requestId);
+      this.loadAutoResolvedEpisode(selectedServer, requestId);
+    } else if (selectedServer.type === 'resolved-hls') {
+      this.stopOfficialPlaylistPlayer();
+      this.loadResolvedAnimeStream(selectedServer.url, requestId);
     } else if (selectedServer.type === 'hls' || selectedServer.type === 'direct') {
       this.stopOfficialPlaylistPlayer();
       this.embedIframe.classList.add('hidden');
@@ -954,9 +997,9 @@ class AnimeStreamApp {
       this.showPlayerLoading(true);
 
       if (selectedServer.type === 'hls') {
-        this.playHlsStream(selectedServer.url, null, requestId);
+        this.playHlsStream(selectedServer.url, selectedServer.subtitleUrl || null, requestId);
       } else {
-        this.playNativeVideo(selectedServer.url, requestId);
+        this.playNativeVideo(selectedServer.url, requestId, selectedServer.subtitleUrl || null);
       }
     } else {
       this.stopOfficialPlaylistPlayer();
@@ -994,6 +1037,53 @@ class AnimeStreamApp {
     this.miniSub.textContent = `Episode ${this.currentEpisode}`;
   }
 
+  async loadAutoResolvedEpisode(server, requestId) {
+    this.embedIframe.classList.add('hidden');
+    this.embedIframe.src = '';
+    this.nativeVideo.classList.add('hidden');
+    this.nativeVideo.pause();
+    this.showPlayerLoading(true);
+
+    const controller = new AbortController();
+    this.streamResolveController = controller;
+    const resolveTimeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(server.url, { signal: controller.signal });
+      const result = await response.json();
+      if (requestId !== this.streamRequestId) return;
+
+      const epData = this.currentItem?.episodesList?.[this.currentEpisode - 1];
+      if (!epData) return;
+
+      const discovered = Array.isArray(result.servers) ? result.servers : [];
+      const existingNonAuto = (epData.servers || []).filter(s => s.type !== 'auto-resolve');
+      const seenUrls = new Set(discovered.map(s => s.url).filter(Boolean));
+      const merged = [
+        ...discovered,
+        ...existingNonAuto.filter(s => !s.url || !seenUrls.has(s.url))
+      ];
+
+      if (merged.length === 0) {
+        this.showPlayerLoading(false);
+        this.showToast('No playable free source found for this episode.', 'alert-triangle');
+        return;
+      }
+
+      epData.servers = merged;
+      this.currentServerIndex = 0;
+      this.loadStreamForCurrentEpisode();
+    } catch (error) {
+      if (requestId !== this.streamRequestId) return;
+      console.warn('Auto-resolve episode sources failed:', error.message);
+      this.handleStreamFailure(error, requestId);
+    } finally {
+      clearTimeout(resolveTimeout);
+      if (this.streamResolveController === controller) {
+        this.streamResolveController = null;
+      }
+    }
+  }
+
   async loadResolvedAnimeStream(url, requestId) {
     this.stopOfficialPlaylistPlayer();
     this.embedIframe.classList.add('hidden');
@@ -1016,7 +1106,7 @@ class AnimeStreamApp {
       }
       if (requestId !== this.streamRequestId) return;
       if (result.streamType === 'direct') {
-        this.playNativeVideo(result.streamUrl, requestId);
+        this.playNativeVideo(result.streamUrl, requestId, result.subtitleUrl || null);
       } else {
         this.playHlsStream(result.streamUrl, result.subtitleUrl, requestId);
       }
@@ -1042,7 +1132,7 @@ class AnimeStreamApp {
     const servers = this.currentItem?.episodesList?.[this.currentEpisode - 1]?.servers || [];
     const fallbackIndex = servers.findIndex((server, index) =>
       index !== this.currentServerIndex &&
-      ['official-youtube-playlist', 'official-external', 'youtube', 'hls', 'direct', 'resolved-hls'].includes(server.type) &&
+      ['official-youtube-playlist', 'official-external', 'youtube', 'embed', 'hls', 'direct', 'resolved-hls'].includes(server.type) &&
       !this.failedPlaybackServers.has(`${this.currentEpisode}:${index}`)
     );
 
@@ -1158,7 +1248,7 @@ class AnimeStreamApp {
     return proxyUrl.href;
   }
 
-  playNativeVideo(videoUrl, requestId) {
+  playNativeVideo(videoUrl, requestId, subtitleUrl = null) {
     if (this.hls) {
       this.hls.destroy();
       this.hls = null;
@@ -1172,6 +1262,15 @@ class AnimeStreamApp {
     this.nativeVideo.removeAttribute('src');
     this.nativeVideo.querySelectorAll('track').forEach(track => track.remove());
     this.nativeVideo.load();
+    if (subtitleUrl) {
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = 'English';
+      track.srclang = 'en';
+      track.src = subtitleUrl;
+      track.default = true;
+      this.nativeVideo.appendChild(track);
+    }
     const originalUrl = new URL(videoUrl, window.location.origin).href;
     const parsedOriginal = new URL(originalUrl);
     const alreadyProxied = parsedOriginal.origin === window.location.origin &&
@@ -1822,6 +1921,7 @@ class AnimeStreamApp {
   }
 
   showWatchlist() {
+    this.paginationBar.classList.add('hidden');
     this.sectionTitle.textContent = 'My Saved Watchlist';
     this.sectionCount.textContent = `${this.watchlist.length} Saved`;
     if (this.watchlist.length === 0) {
@@ -1948,6 +2048,7 @@ class AnimeStreamApp {
 
     if (this.searchTimeout) clearTimeout(this.searchTimeout);
     if (!val) {
+      this.currentSearchQuery = '';
       this.switchCategory(this.currentCategory);
       return;
     }
@@ -1959,11 +2060,12 @@ class AnimeStreamApp {
 
   clearSearch() {
     this.globalSearchInput.value = '';
+    this.currentSearchQuery = '';
     this.clearSearchBtn.classList.add('hidden');
     this.switchCategory(this.currentCategory);
   }
 
-  async executeSearch(query) {
+  async executeSearch(query, page = 1) {
     this.renderSkeletons();
     this.sectionTitle.textContent = `Search results for "${query}"`;
     this.sectionCount.textContent = 'Searching...';

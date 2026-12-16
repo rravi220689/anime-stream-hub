@@ -3,6 +3,7 @@ const cors = require('cors');
 const axios = require('axios');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const https = require('https');
 const dotenv = require('dotenv');
 const { spawn } = require('child_process');
@@ -14,10 +15,17 @@ const { safeGet } = require('./lib/safe-fetch');
 const { makeProxyUrl, rewriteHlsManifest } = require('./lib/hls-manifest');
 const {
   TMS_CHANNEL_URL,
-  OFFICIAL_YOUTUBE_PLAYLISTS,
-  findOfficialPlaylist,
   buildPlaylistLoadOptions
 } = require('./lib/official-youtube');
+const {
+  getOfficialFreeCatalog,
+  fetchPlaylistEpisodes,
+  findMatchingOfficialPlaylists
+} = require('./lib/official-youtube-catalog');
+const {
+  resolveInternetEpisodeSources,
+  getProviderHealthSnapshot
+} = require('./lib/multi-source-resolver');
 const { getOfficialWatchLink } = require('./lib/official-watch-link');
 const { getOfficialCatalogLinks } = require('./lib/official-catalog-links');
 
@@ -149,26 +157,49 @@ async function searchYouTube(query, maxResults = 24) {
 
 // ---------------- API ENDPOINTS ---------------- //
 
-// 0. Latest Episode Releases (Real-Time Aired Schedule for Home Page)
-app.get('/api/anime/official-free', (req, res) => {
-  const data = OFFICIAL_YOUTUBE_PLAYLISTS.map(entry => ({
-    id: `official-${entry.playlistId}`,
-    type: 'official-playlist-series',
-    title: entry.title,
-    playlistId: entry.playlistId,
-    format: 'FREE OFFICIAL',
-    channel: 'TMS Official YouTube (Full Episodes)',
-    officialUrl: `https://www.youtube.com/playlist?list=${entry.playlistId}`,
-    episodes: 12,
-    externalMirrors: {
-      justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(entry.title)}`,
-      tubi: 'https://tubitv.com/category/anime',
-      pluto: 'https://pluto.tv/us/shows/category/anime/',
-      tms: TMS_CHANNEL_URL,
-      ...getOfficialCatalogLinks(null)
+// 0. Official Free Full-Episode Anime Catalog (Muse Asia, Muse India, Ani-One, TMS, GundamInfo, It's Anime)
+app.get('/api/anime/official-free', async (req, res) => {
+  try {
+    const catalog = await getOfficialFreeCatalog();
+    const data = catalog.map(entry => ({
+      id: `official-${entry.playlistId}`,
+      type: 'official-playlist-series',
+      title: entry.title,
+      playlistId: entry.playlistId,
+      firstVideoId: entry.firstVideoId || '',
+      thumbnail: entry.thumbnail || '',
+      format: entry.language || 'FREE OFFICIAL',
+      channel: `${entry.channel} • ${entry.language || 'Free Episodes'}`,
+      officialUrl: entry.officialUrl,
+      episodes: entry.episodes || 12,
+      externalMirrors: {
+        justwatch: `https://www.justwatch.com/in/search?q=${encodeURIComponent(entry.title)}`,
+        pluto: 'https://pluto.tv/us/shows/category/anime/',
+        tms: TMS_CHANNEL_URL,
+        ...getOfficialCatalogLinks({ title: { english: entry.title } })
+      }
+    }));
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to load official free catalog', error: error.message });
+  }
+});
+
+// 0b. Resolve individual episode videos inside an official YouTube playlist
+app.get('/api/anime/official-playlist/:playlistId', async (req, res) => {
+  try {
+    const playlistId = String(req.params.playlistId || '').trim();
+    if (!/^[\w-]{10,}$/.test(playlistId)) {
+      return res.status(400).json({ success: false, message: 'Invalid YouTube playlist ID' });
     }
-  }));
-  res.json({ success: true, data });
+    const firstVideoId = typeof req.query.firstVideoId === 'string' && /^[\w-]{11}$/.test(req.query.firstVideoId)
+      ? req.query.firstVideoId
+      : '';
+    const episodes = await fetchPlaylistEpisodes(playlistId, firstVideoId);
+    res.json({ success: true, playlistId, data: episodes });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to resolve playlist episodes', error: error.message });
+  }
 });
 
 app.get('/api/anime/latest', async (req, res) => {
@@ -219,7 +250,87 @@ app.get('/api/anime/latest', async (req, res) => {
   }
 });
 
-// 1. Trending Anime & Animations
+// 0c. Live status of backend internet streaming sources
+app.get('/api/sources/status', (req, res) => {
+  res.json({ success: true, sources: getProviderHealthSnapshot() });
+});
+
+// 0d. Dynamic multi-source internet resolver for any anime episode
+app.get('/api/anime/episode-sources', async (req, res) => {
+  try {
+    const id = parseInt(req.query.id, 10);
+    const episode = parseBoundedInteger(req.query.episode, 1, 1500);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'A valid numeric anime id is required' });
+    }
+
+    const query = `query ($id: Int) {
+      Media(id: $id, type: ANIME) {
+        id
+        format
+        episodes
+        title { english romaji native userPreferred }
+        synonyms
+        coverImage { large }
+      }
+    }`;
+    const data = await fetchAniList(query, { id });
+    const anime = data.Media;
+    if (!anime) {
+      return res.status(404).json({ success: false, message: 'Anime not found' });
+    }
+
+    const isMovie = anime.format === 'MOVIE';
+    const titles = [
+      anime.title?.english,
+      anime.title?.romaji,
+      anime.title?.userPreferred,
+      ...(anime.synonyms || [])
+    ].filter(Boolean);
+
+    const servers = [];
+    const officialMatches = await findMatchingOfficialPlaylists(anime).catch(() => []);
+    if (officialMatches.length > 0) {
+      const primary = officialMatches[0];
+      try {
+        const eps = await fetchPlaylistEpisodes(primary.playlistId, primary.firstVideoId);
+        const matchEp = eps.find(e => e.number === episode) || eps[episode - 1];
+        if (matchEp) {
+          servers.push({
+            name: `Official Episode (${primary.channel} • ${primary.language})`,
+            type: 'youtube',
+            url: matchEp.embedUrl,
+            youtubeId: matchEp.videoId,
+            watchUrl: matchEp.watchUrl
+          });
+        }
+      } catch (err) {
+        console.warn('Official playlist lookup warning:', err.message);
+      }
+      for (const match of officialMatches) {
+        servers.push({
+          name: `Official Playlist: ${match.channel} (${match.language})`,
+          type: 'official-youtube-playlist',
+          playlistId: match.playlistId,
+          playlistOptions: buildPlaylistLoadOptions(match.playlistId, episode),
+          officialUrl: match.officialUrl
+        });
+      }
+    }
+
+    const internetServers = await resolveInternetEpisodeSources({
+      animeId: id,
+      titles,
+      episodeNumber: episode,
+      isMovie
+    });
+    servers.push(...internetServers);
+
+    res.json({ success: true, id, episode, servers });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to resolve episode sources', error: error.message });
+  }
+});
 app.get('/api/anime/trending', async (req, res) => {
   try {
     const page = parseBoundedInteger(req.query.page, 1, 1000);
@@ -542,17 +653,53 @@ app.get('/api/anime/details/:id', async (req, res) => {
     if (!totalEps) {
       totalEps = isMovie ? 1 : 24;
     }
-    const episodeCount = Math.min(Math.max(1, totalEps), 1500);
-    const episodes = [];
+    const targetEp = parseBoundedInteger(req.query.episode, 1, 1500);
     const mainTitle = anime.title.english || anime.title.romaji;
-    const officialPlaylist = findOfficialPlaylist(anime);
-    const cleanSlug = encodeURIComponent(mainTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''));
+    const allTitles = [
+      anime.title?.english,
+      anime.title?.romaji,
+      ...(anime.synonyms || [])
+    ].filter(Boolean);
+
+    const officialMatches = await findMatchingOfficialPlaylists(anime).catch(() => []);
+    const primaryMatch = officialMatches[0] || null;
+    let resolvedOfficialEpisodes = [];
+    if (primaryMatch) {
+      try {
+        resolvedOfficialEpisodes = await fetchPlaylistEpisodes(primaryMatch.playlistId, primaryMatch.firstVideoId);
+      } catch (err) {
+        console.warn('Official playlist episode fetch warning:', err.message);
+      }
+    }
+    const resolvedByNumber = new Map();
+    for (const ep of resolvedOfficialEpisodes) {
+      if (!resolvedByNumber.has(ep.number)) resolvedByNumber.set(ep.number, ep);
+    }
+
+    const effectiveTotal = !anime.episodes && resolvedOfficialEpisodes.length > 0
+      ? Math.max(totalEps, resolvedOfficialEpisodes.length)
+      : totalEps;
+    const episodeCount = Math.min(Math.max(1, effectiveTotal), 1500);
+    const clampedTargetEp = Math.min(targetEp, episodeCount);
+
+    // When no official playlist covers the target episode, auto-fetch working
+    // streams across multiple internet sources for immediate playback.
+    const targetHasOfficial = resolvedByNumber.has(clampedTargetEp) || !!resolvedOfficialEpisodes[clampedTargetEp - 1];
+    const targetInternetServers = targetHasOfficial
+      ? []
+      : await resolveInternetEpisodeSources({
+          animeId: anime.id,
+          titles: allTitles,
+          episodeNumber: clampedTargetEp,
+          isMovie
+        }).catch(() => []);
+
+    const episodes = [];
 
     // Official, ad-supported services and a legal availability guide.
     // These open the provider's own player; they are not proxied or downloaded.
     const externalMirrors = {
-      justwatch: `https://www.justwatch.com/us/search?q=${encodeURIComponent(mainTitle)}`,
-      tubi: 'https://tubitv.com/category/anime',
+      justwatch: `https://www.justwatch.com/in/search?q=${encodeURIComponent(mainTitle)}`,
       pluto: 'https://pluto.tv/us/shows/category/anime/',
       tms: TMS_CHANNEL_URL,
       ...getOfficialCatalogLinks(anime)
@@ -561,16 +708,35 @@ app.get('/api/anime/details/:id', async (req, res) => {
     for (let i = 1; i <= episodeCount; i++) {
       // Find matching streaming episode if available
       const streamEp = anime.streamingEpisodes?.[i - 1];
+      const resolvedEp = resolvedByNumber.get(i) || resolvedOfficialEpisodes[i - 1] || null;
 
       const servers = [];
 
-      if (officialPlaylist) {
+      if (resolvedEp && primaryMatch) {
         servers.push({
-          name: `Official YouTube: ${officialPlaylist.title}`,
+          name: `Official Episode (${primaryMatch.channel} • ${primaryMatch.language})`,
+          type: 'youtube',
+          url: resolvedEp.embedUrl,
+          youtubeId: resolvedEp.videoId,
+          watchUrl: resolvedEp.watchUrl
+        });
+      } else if (i === clampedTargetEp && targetInternetServers.length > 0) {
+        servers.push(...targetInternetServers);
+      } else if (!resolvedEp && !officialMatches.length) {
+        servers.push({
+          name: 'Auto-Find Episode Stream (Internet Sources)',
+          type: 'auto-resolve',
+          url: `/api/anime/episode-sources?id=${anime.id}&episode=${i}`
+        });
+      }
+
+      for (const match of officialMatches) {
+        servers.push({
+          name: `Official Playlist: ${match.channel} (${match.language})`,
           type: 'official-youtube-playlist',
-          playlistId: officialPlaylist.playlistId,
-          playlistOptions: buildPlaylistLoadOptions(officialPlaylist.playlistId, i),
-          officialUrl: `https://www.youtube.com/playlist?list=${officialPlaylist.playlistId}`
+          playlistId: match.playlistId,
+          playlistOptions: buildPlaylistLoadOptions(match.playlistId, i),
+          officialUrl: match.officialUrl
         });
       }
 
@@ -588,12 +754,13 @@ app.get('/api/anime/details/:id', async (req, res) => {
         servers.push({
           name: 'Official Trailer (YouTube HD)',
           type: 'youtube',
-          url: `https://www.youtube-nocookie.com/embed/${anime.trailer.id}?autoplay=1&enablejsapi=1`,
-          youtubeId: anime.trailer.id
+          url: `https://www.youtube.com/embed/${anime.trailer.id}?autoplay=1&enablejsapi=1&cc_load_policy=1&cc_lang_pref=en`,
+          youtubeId: anime.trailer.id,
+          watchUrl: `https://www.youtube.com/watch?v=${anime.trailer.id}`
         });
       }
 
-      if (!officialPlaylist && !officialWatchLink) {
+      if (!officialMatches.length && !officialWatchLink && (i !== clampedTargetEp || targetInternetServers.length === 0)) {
         servers.push({
           name: 'Official Watch Guide (JustWatch)',
           type: 'official-external',
@@ -604,8 +771,8 @@ app.get('/api/anime/details/:id', async (req, res) => {
 
       episodes.push({
         number: i,
-        title: streamEp?.title || `Episode ${i}`,
-        thumbnail: streamEp?.thumbnail || anime.coverImage.large,
+        title: resolvedEp?.title || streamEp?.title || `Episode ${i}`,
+        thumbnail: resolvedEp?.thumbnail || streamEp?.thumbnail || anime.coverImage.large,
         servers
       });
     }
@@ -674,12 +841,14 @@ app.get('/api/proxy/subtitle', async (req, res) => {
       maxContentLength: 3 * 1024 * 1024
     });
     const body = String(upstream.data).replace(/^\uFEFF/, '');
-    res.setHeader('Content-Type', body.trimStart().startsWith('WEBVTT')
-      ? 'text/vtt; charset=utf-8'
-      : 'application/x-subrip; charset=utf-8');
+    const isVtt = body.trimStart().startsWith('WEBVTT');
+    const output = isVtt
+      ? body
+      : `WEBVTT\n\n${body.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')}\n`;
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
-    res.send(body);
+    res.send(output);
   } catch (error) {
     res.status(502).send('Subtitle source is unavailable');
   } finally {
@@ -1077,9 +1246,9 @@ app.get('/api/download/resolve', async (req, res) => {
 
     const safeTitle = encodeURIComponent(title.replace(/[^a-zA-Z0-9 _-]/g, '').trim());
 
-    const isAnime = type === 'anime' || videoUrl.includes('animeembed.com') || videoUrl.includes('/embed/ani/');
-    const ytMatch = videoUrl.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
+    const ytMatch = videoUrl.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
     let videoId = ytMatch ? ytMatch[1] : (type === 'youtube' ? req.query.id : null);
+    const isAnime = !videoId && (type === 'anime' || videoUrl.includes('animeembed.com') || videoUrl.includes('/embed/ani/'));
     const isHlsSource = streamType === 'hls' || /\.m3u8(?:$|[?#])/i.test(videoUrl);
     const isDirectVideo = /\.(?:mp4|webm)(?:$|[?#])/i.test(videoUrl);
 
@@ -1428,7 +1597,11 @@ app.get('/api/download/file', async (req, res) => {
       return res.status(400).send('Unsupported download format');
     }
 
-    const isAnime = type === 'anime' || fileUrl.includes('animeembed.com') || fileUrl.includes('/embed/ani/');
+    const ytFileMatch = fileUrl.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([\w-]{11})/i);
+    if (!videoId && ytFileMatch) {
+      videoId = ytFileMatch[1];
+    }
+    const isAnime = !videoId && (type === 'anime' || fileUrl.includes('animeembed.com') || fileUrl.includes('/embed/ani/'));
 
     const cleanName = title.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 80) || 'video';
     const cleanQuality = quality.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'default';
@@ -1463,7 +1636,7 @@ app.get('/api/download/file', async (req, res) => {
             maxContentLength: 3 * 1024 * 1024
           });
           if (subResp.data && typeof subResp.data === 'string' && subResp.data.includes('-->')) {
-            localSubPath = path.join('/tmp', `sub_${Date.now()}_${Math.random().toString(36).slice(2)}.vtt`);
+            localSubPath = path.join(os.tmpdir(), `sub_${Date.now()}_${Math.random().toString(36).slice(2)}.vtt`);
             fs.writeFileSync(localSubPath, subResp.data);
           }
           subResp.dispose();
@@ -1840,7 +2013,7 @@ app.get('/api/sample-streams', (req, res) => {
         genres: ['Animation', 'Comedy', 'Family'],
         duration: '10 min',
         description: 'A large and lovable rabbit deals with bullying forest creatures in this hilarious, high-resolution open-source 3D animated classic.',
-        coverImage: { large: 'https://upload.wikimedia.org/wikipedia/commons/thumb/c/c5/Big_buck_bunny_poster_big.jpg/800px-Big_buck_bunny_poster_big.jpg' },
+        coverImage: { large: 'https://peach.blender.org/wp-content/uploads/bbb-splash.png' },
         bannerImage: 'https://peach.blender.org/wp-content/uploads/bbb-splash.png',
         streamType: 'direct',
         videoUrl: 'https://raw.githubusercontent.com/bower-media-samples/big-buck-bunny-480p-30s/master/video.mp4',
@@ -1853,8 +2026,8 @@ app.get('/api/sample-streams', (req, res) => {
         genres: ['Animation', 'Fantasy', 'Action'],
         duration: '15 min',
         description: 'A lonely young woman, Sintel, helps and befriends a hurt baby dragon she names Scales. But when an adult dragon attacks, Scales is taken away, leading Sintel on an epic quest across a treacherous fantasy land.',
-        coverImage: { large: 'https://upload.wikimedia.org/wikipedia/commons/thumb/c/c5/Sintel_poster.jpg/800px-Sintel_poster.jpg' },
-        bannerImage: 'https://durian.blender.org/wp-content/uploads/2010/09/sintel_banner.jpg',
+        coverImage: { large: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600&auto=format&fit=crop&q=80' },
+        bannerImage: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1200&auto=format&fit=crop&q=80',
         streamType: 'direct',
         videoUrl: 'https://media.w3.org/2010/05/sintel/trailer.mp4',
         downloadUrl: 'https://media.w3.org/2010/05/sintel/trailer.mp4'
